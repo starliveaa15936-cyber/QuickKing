@@ -2464,12 +2464,15 @@ class ShotEditor(QMainWindow):
             act.triggered.connect(lambda _c=False, h=hex_color: self.set_color(QColor(h)))
             colors.addAction(act)
             tb.addAction(act)
+            # 工具列整體是「只顯示文字」，色塊沒有文字會變成空白按鈕 → 色塊按鈕單獨改成只顯示圖示
+            tb.widgetForAction(act).setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
             if hex_color == PRESET_COLORS[0]:
                 act.setChecked(True)
         self._custom_color = QAction("其他顏色…", self, checkable=True)
         self._custom_color.triggered.connect(self._pick_color)
         colors.addAction(self._custom_color)
         tb.addAction(self._custom_color)
+        tb.widgetForAction(self._custom_color).setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         tb.addSeparator()
 
         tb.addWidget(QLabel(" 粗細 "))
