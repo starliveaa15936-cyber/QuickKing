@@ -3044,6 +3044,135 @@ class AudioTrack(threading.Thread):
                 ole32.CoUninitialize()
 
 
+# ── 錄影的擷取與編碼方式 ──
+# 優先：DDA（Desktop Duplication，由顯示卡擷取畫面）＋顯示卡硬體編碼。實測 1080p：
+#   舊方式 GDI 擷取＋CPU 編碼只有約 19 fps；DDA＋Intel 顯示卡編碼可達完整 30 fps，CPU 用量少約 87%。
+# 每台電腦的顯示卡不同，第一次使用時依序試 Intel → NVIDIA → AMD → CPU，用第一個能動的；
+# 錄影範圍跨兩個螢幕、或 DDA 無法啟動時，自動退回原本的 GDI 擷取＋CPU 編碼。
+
+ENCODER_ARGS = {
+    "h264_qsv": ["-c:v", "h264_qsv", "-global_quality", "23"],
+    "h264_nvenc": ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "23"],
+    "h264_amf": ["-c:v", "h264_amf", "-rc", "cqp", "-qp_i", "23", "-qp_p", "23"],
+    "libx264": ["-c:v", "libx264", "-preset", "superfast", "-crf", "23"],
+}
+ENCODER_LABELS = {"h264_qsv": "Intel 顯示卡", "h264_nvenc": "NVIDIA 顯示卡", "h264_amf": "AMD 顯示卡",
+                  "libx264": "CPU"}
+GDI_CAPTURE = {"dda": False, "encoder": "libx264"}
+
+
+class _GUID(ctypes.Structure):
+    _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD), ("Data3", wintypes.WORD),
+                ("Data4", ctypes.c_ubyte * 8)]
+
+
+class _DXGI_OUTPUT_DESC(ctypes.Structure):
+    _fields_ = [("DeviceName", wintypes.WCHAR * 32), ("DesktopCoordinates", wintypes.RECT),
+                ("AttachedToDesktop", wintypes.BOOL), ("Rotation", wintypes.UINT), ("Monitor", wintypes.HMONITOR)]
+
+
+def _com(obj, index: int, *argtypes):
+    """呼叫 COM 物件 vtable 上第 index 個方法"""
+    vtbl = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+    return ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *argtypes)(vtbl[index])
+
+
+def dxgi_outputs() -> list[tuple[int, tuple]]:
+    """FFmpeg ddagrab 的 output_idx → 該螢幕的實際像素範圍 (left, top, right, bottom)。
+    ddagrab 用第一張顯示卡的輸出順序，跟 Windows 的 DISPLAY1/2 編號不一定相同（實測這台就是相反），
+    所以向 DirectX 查每個輸出的桌面座標來對應。"""
+    iid = _GUID(0x770AAE78, 0xF26F, 0x4DBA, (ctypes.c_ubyte * 8)(0xA8, 0x29, 0x25, 0x3C, 0x83, 0xD1, 0xB3, 0x87))
+    dxgi = ctypes.WinDLL("dxgi")
+    dxgi.CreateDXGIFactory1.argtypes = [ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p)]
+    dxgi.CreateDXGIFactory1.restype = ctypes.c_long
+    factory = ctypes.c_void_p()
+    if dxgi.CreateDXGIFactory1(ctypes.byref(iid), ctypes.byref(factory)) < 0:
+        return []
+    result = []
+    try:
+        adapter = ctypes.c_void_p()
+        if _com(factory, 7, wintypes.UINT, ctypes.POINTER(ctypes.c_void_p))(factory, 0, ctypes.byref(adapter)) < 0:
+            return []
+        try:
+            i = 0
+            while True:
+                out = ctypes.c_void_p()
+                if _com(adapter, 7, wintypes.UINT, ctypes.POINTER(ctypes.c_void_p))(adapter, i, ctypes.byref(out)) < 0:
+                    break
+                desc = _DXGI_OUTPUT_DESC()
+                _com(out, 7, ctypes.POINTER(_DXGI_OUTPUT_DESC))(out, ctypes.byref(desc))
+                _com(out, 2)(out)                          # Release
+                r = desc.DesktopCoordinates
+                if desc.AttachedToDesktop:
+                    result.append((i, (r.left, r.top, r.right, r.bottom)))
+                i += 1
+        finally:
+            _com(adapter, 2)(adapter)
+    finally:
+        _com(factory, 2)(factory)
+    return result
+
+
+def dda_output_for(x: int, y: int, w: int, h: int) -> tuple[int, int, int] | None:
+    """錄影範圍完全在某個 DDA 輸出內 → (output_idx, 輸出內的 x, y)；跨螢幕或查不到時回傳 None"""
+    try:
+        outputs = dxgi_outputs()
+    except Exception:
+        log.exception("查詢 DXGI 輸出失敗")
+        return None
+    for idx, (left, top, right, bottom) in outputs:
+        if left <= x and top <= y and x + w <= right and y + h <= bottom:
+            return idx, x - left, y - top
+    return None
+
+
+def dda_video_filter(encoder: str) -> str:
+    """ddagrab 之後接到編碼器的濾鏡。Intel 可以直接在顯示卡上轉交（不經過系統記憶體，最省 CPU）"""
+    if encoder == "h264_qsv":
+        return "hwmap=derive_device=qsv,format=qsv"
+    return "hwdownload,format=bgra,format=" + ("yuv420p" if encoder == "libx264" else "nv12")
+
+
+_REC_CAPTURE: dict | None = None
+_REC_CAPTURE_LOCK = threading.Lock()
+
+
+def recording_capture(ffmpeg: str) -> dict:
+    """決定錄影方式（結果會記住）：{"dda": 是否用 DDA, "encoder": 編碼器}。第一次呼叫約 1～3 秒，請在背景執行"""
+    global _REC_CAPTURE
+    with _REC_CAPTURE_LOCK:
+        if _REC_CAPTURE is not None:
+            return _REC_CAPTURE
+        result = dict(GDI_CAPTURE)
+        try:
+            outputs = dxgi_outputs()
+        except Exception:
+            outputs = []
+        if outputs:
+            idx = outputs[0][0]
+            for enc in ("h264_qsv", "h264_nvenc", "h264_amf", "libx264"):
+                cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                       f"ddagrab=output_idx={idx}:framerate=30:video_size=320x240",
+                       "-vf", dda_video_filter(enc), *ENCODER_ARGS[enc], "-frames:v", "5", "-f", "null", "-"]
+                try:
+                    ok = subprocess.run(cmd, capture_output=True, timeout=15, creationflags=NO_WINDOW).returncode == 0
+                except (OSError, subprocess.TimeoutExpired):
+                    ok = False
+                if ok:
+                    result = {"dda": True, "encoder": enc}
+                    break
+        log.info(f"錄影方式：{'DDA 擷取' if result['dda'] else 'GDI 擷取'}＋{ENCODER_LABELS[result['encoder']]}編碼")
+        _REC_CAPTURE = result
+        return result
+
+
+def mark_dda_broken() -> None:
+    """DDA 實際錄影時無法啟動 → 這次執行期間都改用 GDI＋CPU"""
+    global _REC_CAPTURE
+    with _REC_CAPTURE_LOCK:
+        _REC_CAPTURE = dict(GDI_CAPTURE)
+
+
 class _Segment:
     """暫停會把錄影切成好幾段；每段有自己的 FFmpeg 程序與聲音檔，停止後再接起來。"""
 
@@ -3068,10 +3197,15 @@ class Recorder(QObject):
 
     def __init__(self, ffmpeg: str, x: int, y: int, w: int, h: int,
                  mic: bool = True, system: bool = True, mic_device: str = "",
-                 camera: str = "", camera_pos: str = "br", camera_size: int = 25):
+                 camera: str = "", camera_pos: str = "br", camera_size: int = 25,
+                 capture: dict | None = None):
         super().__init__()
         self.ffmpeg = ffmpeg
         self.region = (x, y, w, h)
+        capture = capture or GDI_CAPTURE
+        # DDA 只能擷取單一螢幕：範圍跨螢幕時這次用 GDI；硬體編碼器只用在 DDA（GDI 本身就是瓶頸）
+        self.dda_output = dda_output_for(x, y, w, h) if capture["dda"] else None
+        self.encoder = capture["encoder"] if self.dda_output is not None else "libx264"
         self.mic_device = mic_device
         self.camera = camera                    # 攝影機名稱；空字串＝不疊攝影機
         self.camera_pos = camera_pos if camera_pos in CAMERA_POSITIONS else "br"
@@ -3097,23 +3231,39 @@ class Recorder(QObject):
         return self._accum + running
 
     # ---- 指令 ----
+    @property
+    def method(self) -> str:
+        """給記錄檔看的錄影方式說明"""
+        return f"{'DDA' if self.dda_output is not None else 'GDI'}＋{ENCODER_LABELS[self.encoder]}"
+
     def video_cmd(self, out: Path) -> list[str]:
         x, y, w, h = self.region
-        cmd = [self.ffmpeg, "-y", "-hide_banner",
-               "-f", "gdigrab", "-framerate", "30", "-draw_mouse", "1",
-               "-offset_x", str(x), "-offset_y", str(y), "-video_size", f"{w}x{h}", "-i", "desktop"]
+        cmd = [self.ffmpeg, "-y", "-hide_banner"]
+        if self.dda_output is not None:
+            idx, ox, oy = self.dda_output
+            # 用系統時間當時間戳記：輸入資訊的 start 才會是實際時間，聲音才能對齊畫面（跟 GDI 相同）
+            cmd += ["-use_wallclock_as_timestamps", "1", "-f", "lavfi", "-i",
+                    f"ddagrab=output_idx={idx}:framerate=30:offset_x={ox}:offset_y={oy}:video_size={w}x{h}:draw_mouse=1"]
+            screen = "[0:v]hwdownload,format=bgra,setpts=PTS-STARTPTS[screen]"
+        else:
+            cmd += ["-f", "gdigrab", "-framerate", "30", "-draw_mouse", "1",
+                    "-offset_x", str(x), "-offset_y", str(y), "-video_size", f"{w}x{h}", "-i", "desktop"]
+            screen = "[0:v]setpts=PTS-STARTPTS[screen]"
+        fmt = "yuv420p" if self.encoder == "libx264" else "nv12"
         if self.camera:
             # 兩個來源的時間基準不同，各自從 0 開始再疊合；攝影機斷掉時畫面照錄
             cam_w = max(80, round(w * self.camera_size / 100)) // 2 * 2
             pos = CAMERA_POSITIONS[self.camera_pos][1]
             cmd += ["-f", "dshow", "-rtbufsize", "100M", "-i", f"video={self.camera}",
                     "-filter_complex",
-                    f"[0:v]setpts=PTS-STARTPTS[screen];[1:v]setpts=PTS-STARTPTS,scale={cam_w}:-2[cam];"
-                    f"[screen][cam]overlay={pos}:eof_action=pass,format=yuv420p[v]",
+                    f"{screen};[1:v]setpts=PTS-STARTPTS,scale={cam_w}:-2[cam];"
+                    f"[screen][cam]overlay={pos}:eof_action=pass,format={fmt}[v]",
                     "-map", "[v]"]
+        elif self.dda_output is not None:
+            cmd += ["-vf", dda_video_filter(self.encoder)]
         else:
             cmd += ["-pix_fmt", "yuv420p"]
-        return cmd + ["-c:v", "libx264", "-preset", "superfast", "-crf", "23", str(out)]
+        return cmd + ENCODER_ARGS[self.encoder] + [str(out)]
 
     def mux_cmd(self, video: Path, audio: list[AudioTrack], out: Path,
                 video_start: float | None = None, silent: bool = False) -> list[str]:
@@ -3187,6 +3337,15 @@ class Recorder(QObject):
     def _check_alive(self, seg: _Segment) -> None:
         """FFmpeg 一開始就結束 → 錄影失敗（例如範圍超出螢幕、找不到擷取裝置）"""
         if self.stopping or seg.proc is None or seg.proc.poll() is None or seg.stopper is not None:
+            return
+        if self.dda_output is not None:          # DDA／硬體編碼這台電腦用不了 → 改回 GDI＋CPU 重錄這一段
+            log.warning(f"{self.method} 無法開始錄影，改用 GDI 擷取＋CPU 編碼：\n{seg.last_log()}")
+            self.dda_output = None
+            self.encoder = "libx264"
+            mark_dda_broken()
+            self._stop_tracks(seg)
+            self.segments.remove(seg)
+            self._start_segment()
             return
         if self.camera:                          # 多半是攝影機打不開（被其他程式佔用）→ 不含攝影機重錄這一段
             log.warning(f"攝影機「{self.camera}」無法開啟，改為不含攝影機：\n{seg.last_log()}")
@@ -5652,6 +5811,13 @@ class QuickKingApp(QObject):
 
         self.reload(quiet=True)      # 開機時不跳「已載入」通知
         QTimer.singleShot(3000, self._prewarm_editor)
+        QTimer.singleShot(10000, self._prepare_recording)
+
+    def _prepare_recording(self) -> None:
+        """在背景先試出這台電腦能用的錄影方式（約 1～3 秒），按下錄影時就不用等"""
+        ffmpeg = find_ffmpeg()
+        if ffmpeg:
+            Job(recording_capture, ffmpeg).start(lambda _r, e: e and log.warning(f"偵測錄影方式失敗：{e}"))
 
     def _prewarm_editor(self) -> None:
         """第一次顯示截圖編輯視窗時，Windows 要建立原生視窗、載入樣式與字型（實測約 0.8 秒，
@@ -6071,12 +6237,17 @@ class QuickKingApp(QObject):
                 camera = found[0] if found else ""
                 if not found:
                     cam_note = "沒有偵測到攝影機，這次不含攝影機畫面"
+        try:
+            capture = recording_capture(find_ffmpeg())      # 通常啟動後已在背景偵測好，這裡直接取用
+        except Exception:
+            log.exception("偵測錄影方式失敗，改用 GDI＋CPU")
+            capture = GDI_CAPTURE
         rec = Recorder(find_ffmpeg(), left + px.x(), top + px.y(), w, h, mic=opts["mic"], system=opts["system"],
                        mic_device=s["record_mic_device"], camera=camera, camera_pos=s["camera_position"],
-                       camera_size=s["camera_size"])
+                       camera_size=s["camera_size"], capture=capture)
         if cam_note:
             rec.notes.append(cam_note)
-        log.info(f"開始錄影：{w}x{h} @ ({left + px.x()}, {top + px.y()})，聲音={rec.audio_kinds}，"
+        log.info(f"開始錄影：{w}x{h} @ ({left + px.x()}, {top + px.y()})，方式={rec.method}，聲音={rec.audio_kinds}，"
                  f"點擊效果={opts['clicks']}，攝影機={camera or '無'}")
         rec.failed.connect(self._on_record_failed)
         rec.finished.connect(self._on_record_finished)
