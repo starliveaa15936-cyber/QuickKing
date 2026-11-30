@@ -1,0 +1,16 @@
+# 打包環境與輸出（體積大，可由 build.bat 重新產生）
+.buildenv/
+build/
+dist/
+
+# Python 暫存
+__pycache__/
+*.pyc
+
+# 執行時產生的檔案
+quickpaste.log*
+*.json.tmp
+.write_test
+
+# 個人片語設定：內容是工作用的回覆文字，不放進版本庫（程式內有預設範例）
+snippets.json
