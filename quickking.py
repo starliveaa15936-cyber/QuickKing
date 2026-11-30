@@ -5162,6 +5162,23 @@ class QuickKingApp(QObject):
         self.tray.show()
 
         self.reload(quiet=True)      # 開機時不跳「已載入」通知
+        QTimer.singleShot(3000, self._prewarm_editor)
+
+    def _prewarm_editor(self) -> None:
+        """第一次顯示截圖編輯視窗時，Windows 要建立原生視窗、載入樣式與字型（實測約 0.8 秒，
+        截圖後編輯視窗會晚出現）。啟動後先在背景把這些準備好（不會顯示任何視窗），之後只要約 0.06 秒。"""
+        if self.shot_window is not None:
+            return
+        if self.hotkeys.busy:                     # 使用者正在框選或選片語 → 晚點再做，不要卡住畫面
+            QTimer.singleShot(2000, self._prewarm_editor)
+            return
+        try:
+            warm = ShotEditor()
+            warm.winId()
+            warm.grab()
+            warm.deleteLater()
+        except Exception:
+            log.exception("截圖編輯視窗暖機失敗（不影響使用）")
 
     # ---- 通知 ----
     def notify(self, title: str, msg: str,
