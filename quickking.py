@@ -7,6 +7,8 @@ QuickKing 快捷王 — 快捷片語貼上＋截圖＋錄影工具（Windows 版
   - 開機自動啟動（預設開啟，系統匣右鍵可切換）；同時只會執行一個
   - 片語管理：新增／刪除／排序群組與片語，點一下快捷鍵欄位後直接按組合鍵錄製
   - 自訂快捷鍵（例如 Ctrl+1）→ 跳出片語選單 → 選擇後貼到原本的視窗
+  - 片語選單可直接打字搜尋所有群組（標題、內容、群組名稱）；另有「搜尋全部片語」快捷鍵
+  - 設定視窗分成片語／截圖／錄影分頁，可搜尋片語；被其他程式佔用的快捷鍵會標紅
   - 同一組只有一條片語時，按快捷鍵直接貼上
   - 主鍵盤數字列與數字鍵盤分開（Ctrl+1 vs Ctrl+Num1）
   - 快捷鍵由 Windows 直接註冊（RegisterHotKey），不會被系統移除；被其他程式佔用時會提示
@@ -54,14 +56,15 @@ from pathlib import Path
 from PyQt6 import sip
 from PyQt6.QtCore import (QUrl, QByteArray, QDateTime, QEvent, QMimeData, QObject, QPoint, QPointF, QRect, QRectF, QSize,
                           QStandardPaths, Qt, QTimer, pyqtSignal)
-from PyQt6.QtGui import (QAction, QActionGroup, QColor, QCursor, QFont, QGuiApplication, QIcon, QImage,
+from PyQt6.QtGui import (QAction, QActionGroup, QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QIcon, QImage,
                          QKeySequence, QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap, QPolygonF,
                          QShortcut, QTextCursor, QTransform)
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, QDialog, QDoubleSpinBox,
                              QProgressDialog, QRadioButton, QSlider, QFileDialog, QFormLayout, QGraphicsItem, QGridLayout, QGroupBox,
                              QInputDialog, QStyleOptionGraphicsItem,
                              QGraphicsScene, QGraphicsTextItem, QGraphicsView, QHBoxLayout, QLabel, QLineEdit,
-                             QListWidget, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
+                             QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
+                             QStyle, QStyledItemDelegate,
                              QSpinBox, QSplitter, QSystemTrayIcon, QTabWidget, QToolButton, QToolTip,
                              QVBoxLayout, QWidget)
 
@@ -135,6 +138,7 @@ ACTION_RECORD = "record"
 ACTION_DELAY_SHOT = "delay_screenshot"
 ACTION_OCR = "ocr"
 ACTION_SCROLL_SHOT = "scroll_screenshot"
+ACTION_SEARCH = "search_snippets"
 DELAY_CHOICES = (3, 5, 10)
 
 DEFAULT_CONFIG = {
@@ -237,6 +241,7 @@ class Config:
     delay_seconds: int = 3
     ocr: Hotkey | None = None          # 文字辨識（預設不設定）
     scroll_shot: Hotkey | None = None  # 捲動截圖（預設不設定）
+    search: Hotkey | None = None       # 搜尋全部片語（預設不設定）
 
 
 def auto_title(text: str, limit: int = 30) -> str:
@@ -276,6 +281,7 @@ def normalize_raw(data) -> dict:
         "record_mic_device": str(raw_settings.get("record_mic_device", "") or ""),
         "ocr_hotkey": str(raw_settings.get("ocr_hotkey", "") or ""),
         "scroll_hotkey": str(raw_settings.get("scroll_hotkey", "") or ""),
+        "search_hotkey": str(raw_settings.get("search_hotkey", "") or ""),
         "camera_device": str(raw_settings.get("camera_device", "") or ""),
         "camera_position": raw_settings.get("camera_position", "br")
         if raw_settings.get("camera_position") in CAMERA_POSITIONS else "br",
@@ -333,6 +339,7 @@ def parse_config(data: dict) -> Config:
     delay_shot = system_hotkey("delay_screenshot_hotkey", "延遲截圖功能")
     ocr = system_hotkey("ocr_hotkey", "文字辨識功能")
     scroll_shot = system_hotkey("scroll_hotkey", "捲動截圖功能")
+    search = system_hotkey("search_hotkey", "搜尋片語功能")
 
     for i, g in enumerate(data["groups"], start=1):
         name = g["name"] or f"群組 {i}"
@@ -351,7 +358,7 @@ def parse_config(data: dict) -> Config:
             groups.append(Group(name, hk, items))
 
     return Config(groups, screenshot, record, data["settings"]["autostart"], delay_shot,
-                  data["settings"]["screenshot_delay"], ocr, scroll_shot)
+                  data["settings"]["screenshot_delay"], ocr, scroll_shot, search)
 
 
 def load_config(path: Path) -> Config:
@@ -775,6 +782,10 @@ class HotkeyManager(QWidget):
             log.warning("快捷鍵註冊失敗（可能被其他程式佔用），之後會自動重試：" + "、".join(failed))
             self._retry_timer.start()
         return failed
+
+    def pending_keys(self) -> set:
+        """目前被其他程式佔用、還在等待重試的快捷鍵 (mods, vk)"""
+        return {key for key, _target in self._pending.values()}
 
     def _retry_pending(self) -> None:
         if self._recording or not self._pending:
@@ -4492,6 +4503,23 @@ class HotkeyEdit(QLineEdit):
         self.setReadOnly(True)
         self.setPlaceholderText("點這裡，然後按下想要的組合鍵（例如 Ctrl+1）")
         self._value = ""
+        self._warning = ""
+
+    def set_warning(self, msg: str) -> None:
+        """msg 非空時顯示紅框與提示（例如被其他程式佔用）"""
+        self._warning = msg
+        self.setToolTip(msg)
+        if not self.hasFocus():
+            self._apply_style()
+
+    def _apply_style(self) -> None:
+        if self.hasFocus():
+            self.setStyleSheet("QLineEdit { border: 2px solid #2563eb; border-radius: 5px; padding: 4px; }")
+        elif self._warning:
+            self.setStyleSheet("QLineEdit { border: 2px solid #dc2626; border-radius: 5px; padding: 4px;"
+                               " background: #fef2f2; }")
+        else:
+            self.setStyleSheet("")
 
     def value(self) -> str:
         return self._value
@@ -4502,12 +4530,12 @@ class HotkeyEdit(QLineEdit):
 
     def focusInEvent(self, e):
         super().focusInEvent(e)
-        self.setStyleSheet("QLineEdit { border: 2px solid #2563eb; }")
+        self._apply_style()
         self.recording.emit(True)
 
     def focusOutEvent(self, e):
         super().focusOutEvent(e)
-        self.setStyleSheet("")
+        self._apply_style()
         self.recording.emit(False)
 
     def event(self, e):
@@ -4556,45 +4584,361 @@ class HotkeyEdit(QLineEdit):
         self.changed.emit(value)
 
 
-SYSTEM_HOTKEYS = [("screenshot_hotkey", "截圖"), ("delay_screenshot_hotkey", "延遲截圖"), ("scroll_hotkey", "捲動截圖"),
+def snippet_matches(terms: list[str], *fields: str) -> bool:
+    """每個關鍵字都要出現在標題、內容或群組名稱其中之一（不分大小寫）"""
+    blob = "\n".join(fields).lower()
+    return all(t in blob for t in terms)
+
+
+def snippet_preview(text: str, limit: int = 80) -> str:
+    one_line = " ".join(text.split())
+    return one_line if len(one_line) <= limit else one_line[:limit] + "…"
+
+
+class SnippetDelegate(QStyledItemDelegate):
+    """片語選單的一列：編號、標題、所屬群組、內容預覽"""
+
+    ROW_H = 46
+
+    def sizeHint(self, option, index):
+        return QSize(option.rect.width(), self.ROW_H)
+
+    def paint(self, p: QPainter, option, index) -> None:
+        d = index.data(Qt.ItemDataRole.UserRole) or {}
+        r = option.rect.adjusted(4, 2, -4, -2)
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        if selected:
+            p.setBrush(QColor("#2563eb"))
+        elif option.state & QStyle.StateFlag.State_MouseOver:
+            p.setBrush(QColor("#2f2f2f"))
+        else:
+            p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawRoundedRect(QRectF(r), 6, 6)
+
+        x = r.left() + 10
+        if d.get("num"):
+            badge = QRectF(x, r.top() + (r.height() - 22) / 2, 22, 22)
+            p.setBrush(QColor(255, 255, 255, 60 if selected else 28))
+            p.drawRoundedRect(badge, 5, 5)
+            f = QFont(option.font)
+            f.setPixelSize(12)
+            f.setBold(True)
+            p.setFont(f)
+            p.setPen(QColor("white"))
+            p.drawText(badge, Qt.AlignmentFlag.AlignCenter, d["num"])
+            x += 32                       # 搜尋結果沒有編號，標題直接靠左
+
+        right = r.right() - 10
+        tag = d.get("group", "")
+        tf = QFont(option.font)
+        tf.setPixelSize(11)
+        if tag:
+            p.setFont(tf)
+            tw = QFontMetrics(tf).horizontalAdvance(tag) + 12
+            tag_rect = QRectF(right - tw, r.top() + 6, tw, 17)
+            p.setBrush(QColor(255, 255, 255, 50 if selected else 22))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.drawRoundedRect(tag_rect, 8, 8)
+            p.setPen(QColor("#e5e7eb" if selected else "#a3a3a3"))
+            p.drawText(tag_rect, Qt.AlignmentFlag.AlignCenter, tag)
+            right = tag_rect.left() - 8
+
+        title_f = QFont(option.font)
+        title_f.setPixelSize(14)
+        title_f.setBold(True)
+        p.setFont(title_f)
+        p.setPen(QColor("white"))
+        title = QFontMetrics(title_f).elidedText(d.get("title", ""), Qt.TextElideMode.ElideRight, int(right - x))
+        p.drawText(QRectF(x, r.top() + 3, right - x, 20), Qt.AlignmentFlag.AlignVCenter, title)
+
+        pf = QFont(option.font)
+        pf.setPixelSize(12)
+        p.setFont(pf)
+        p.setPen(QColor("#dbeafe" if selected else "#9ca3af"))
+        preview = QFontMetrics(pf).elidedText(d.get("preview", ""), Qt.TextElideMode.ElideRight, int(r.right() - 10 - x))
+        p.drawText(QRectF(x, r.top() + 22, r.right() - 10 - x, 18), Qt.AlignmentFlag.AlignVCenter, preview)
+        p.restore()
+
+
+class SnippetPicker(QDialog):
+    """按下群組快捷鍵後出現的片語選單：可以直接打字搜尋（搜尋範圍包含所有群組）。
+    ↑↓ 選擇、Enter 貼上、Esc 取消；還沒輸入文字時可直接按 1~9、0 選前 10 條。
+    group=None 時一開始就列出所有群組的片語（「搜尋全部片語」快捷鍵）。"""
+
+    MAX_ROWS = 9
+
+    def __init__(self, groups: list[Group], group: Group | None, win: Win32):
+        super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
+                         | Qt.WindowType.Tool)
+        self.setObjectName("picker")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self.setStyleSheet("""
+            #picker { background: #1f1f1f; border: 1px solid #3f3f46; border-radius: 10px; }
+            QLabel#head { color: white; font-size: 13px; font-weight: bold; }
+            QLabel#scope { color: #9ca3af; font-size: 11px; }
+            QLabel#foot, QLabel#empty { color: #8b8b8b; font-size: 11px; }
+            QLineEdit { background: #2a2a2a; color: white; border: 1px solid #3f3f46; border-radius: 6px;
+                        padding: 7px 9px; font-size: 14px; selection-background-color: #2563eb; }
+            QLineEdit:focus { border-color: #2563eb; }
+            QListWidget { background: transparent; border: none; outline: none; }
+        """)
+        self.win = win
+        self.groups = [g for g in groups if g.items]
+        self.group = group
+        self.chosen: Snippet | None = None
+        self._was_active = False
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(10, 10, 10, 8)
+        lay.setSpacing(8)
+        head_row = QHBoxLayout()
+        head = QLabel(group.name if group else "搜尋全部片語")
+        head.setObjectName("head")
+        head_row.addWidget(head)
+        head_row.addStretch(1)
+        self.scope = QLabel()
+        self.scope.setObjectName("scope")
+        head_row.addWidget(self.scope)
+        lay.addLayout(head_row)
+
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("輸入關鍵字搜尋所有片語…")
+        self.search.textChanged.connect(self._populate)
+        self.search.installEventFilter(self)
+        lay.addWidget(self.search)
+
+        self.list = QListWidget()
+        self.list.setItemDelegate(SnippetDelegate(self.list))
+        self.list.setFocusPolicy(Qt.FocusPolicy.NoFocus)        # 鍵盤一直留在搜尋框
+        self.list.setMouseTracking(True)
+        self.list.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list.itemClicked.connect(lambda item: self._choose(item))
+        lay.addWidget(self.list)
+        self.empty = QLabel("找不到符合的片語")
+        self.empty.setObjectName("empty")
+        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty.setMinimumHeight(40)
+        lay.addWidget(self.empty)
+
+        foot = QLabel("↑↓ 選擇　Enter 貼上　1~0 快速選擇　Esc 取消")
+        foot.setObjectName("foot")
+        lay.addWidget(foot)
+
+        self.setFixedWidth(480)
+        self._populate()
+
+    # ---- 內容 ----
+    def _rows(self, terms: list[str]) -> list[tuple]:
+        """(群組, 片語) 清單：目前群組的排前面，其他群組接在後面"""
+        ordered = ([self.group] if self.group else []) + [g for g in self.groups if g is not self.group]
+        if not terms:
+            ordered = [self.group] if self.group else ordered
+        return [(g, sn) for g in ordered for sn in g.items
+                if not terms or snippet_matches(terms, sn.title, sn.text, g.name)]
+
+    def _populate(self) -> None:
+        terms = self.search.text().lower().split()
+        rows = self._rows(terms)
+        self.list.clear()
+        for i, (g, sn) in enumerate(rows):
+            item = QListWidgetItem()
+            item.setData(Qt.ItemDataRole.UserRole, {
+                "num": str((i + 1) % 10) if i < 10 and not terms else "",
+                "title": sn.title, "preview": snippet_preview(sn.text),
+                "group": g.name if (self.group is None or g is not self.group) else "",
+                "snippet": sn})
+            item.setToolTip(sn.text[:500])
+            self.list.addItem(item)
+        if rows:
+            self.list.setCurrentRow(0)
+        self.empty.setVisible(not rows)
+        self.list.setVisible(bool(rows))
+        if terms:
+            self.scope.setText(f"所有群組｜{len(rows)} 條")
+        else:
+            self.scope.setText(f"{format_hotkey(self.group.hotkey.label)}｜{len(rows)} 條" if self.group
+                               else f"{len(rows)} 條")
+        visible = max(1, min(len(rows), self.MAX_ROWS))
+        self.list.setFixedHeight(visible * SnippetDelegate.ROW_H + 4)
+        self.adjustSize()
+        self._keep_on_screen()
+
+    # ---- 選擇 ----
+    def _choose(self, item) -> None:
+        if item is None:
+            return
+        self.chosen = item.data(Qt.ItemDataRole.UserRole)["snippet"]
+        self.accept()
+
+    def _move(self, step: int) -> None:
+        n = self.list.count()
+        if n:
+            self.list.setCurrentRow(max(0, min(n - 1, self.list.currentRow() + step)))
+
+    def eventFilter(self, obj, e):
+        if obj is self.search and e.type() == QEvent.Type.KeyPress:
+            key, mods = e.key(), e.modifiers()
+            if key in (Qt.Key.Key_Down, Qt.Key.Key_Tab):
+                self._move(1)
+                return True
+            if key in (Qt.Key.Key_Up, Qt.Key.Key_Backtab):
+                self._move(-1)
+                return True
+            if key in (Qt.Key.Key_PageDown, Qt.Key.Key_PageUp):
+                self._move(self.MAX_ROWS if key == Qt.Key.Key_PageDown else -self.MAX_ROWS)
+                return True
+            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                self._choose(self.list.currentItem())
+                return True
+            if key == Qt.Key.Key_Escape:
+                if self.search.text():
+                    self.search.clear()
+                else:
+                    self.reject()
+                return True
+            # 還沒輸入任何文字時，數字鍵直接選（跟原本的選單一樣）；輸入文字之後數字就是搜尋內容
+            if not self.search.text() and Qt.Key.Key_0 <= key <= Qt.Key.Key_9 \
+                    and not mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier):
+                idx = 9 if key == Qt.Key.Key_0 else key - Qt.Key.Key_1
+                if idx < self.list.count():
+                    self._choose(self.list.item(idx))
+                return True
+        return super().eventFilter(obj, e)
+
+    # ---- 視窗 ----
+    def place_near(self, pos: QPoint) -> None:
+        self._anchor = QPoint(pos)
+        self.move(pos + QPoint(4, 4))
+        self._keep_on_screen()
+
+    def _keep_on_screen(self) -> None:
+        anchor = getattr(self, "_anchor", None)
+        if anchor is None:
+            return
+        screen = QGuiApplication.screenAt(anchor) or QGuiApplication.primaryScreen()
+        avail = screen.availableGeometry()
+        x = min(max(anchor.x() + 4, avail.left()), avail.right() - self.width())
+        y = anchor.y() + 4
+        if y + self.height() > avail.bottom():               # 下面放不下就往上開
+            y = max(avail.top(), anchor.y() - 4 - self.height())
+        self.move(x, y)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        QTimer.singleShot(0, self._activate)
+
+    def _activate(self) -> None:
+        self.win.activate(int(self.winId()))      # 讓輸入法與鍵盤直接打在搜尋框
+        self.raise_()
+        self.activateWindow()
+        self.search.setFocus()
+
+    def changeEvent(self, e):
+        if e.type() == QEvent.Type.ActivationChange:
+            if self.isActiveWindow():
+                self._was_active = True
+            elif self._was_active and self.isVisible():   # 點到別的地方 → 視同取消
+                self.reject()
+        super().changeEvent(e)
+
+
+SETTINGS_QSS = """
+QWidget#settings { background: #f5f6f8; }
+QTabWidget::pane { border: 1px solid #e1e4e8; border-radius: 8px; background: white; top: -1px; }
+QTabBar::tab { padding: 8px 20px; color: #555; border: none; border-bottom: 2px solid transparent;
+               font-size: 13px; background: transparent; }
+QTabBar::tab:selected { color: #2563eb; border-bottom: 2px solid #2563eb; font-weight: bold; }
+QTabBar::tab:hover { color: #1d4ed8; }
+QListWidget { border: 1px solid #e3e6ea; border-radius: 6px; background: white; padding: 3px; outline: none; }
+QListWidget::item { padding: 6px 6px; border-radius: 4px; }
+QListWidget::item:selected { background: #e8f0fe; color: #1d4ed8; }
+QListWidget::item:hover:!selected { background: #f3f4f6; }
+QLineEdit, QPlainTextEdit { border: 1px solid #d5d9de; border-radius: 5px; padding: 5px; background: white; }
+QLineEdit:focus, QPlainTextEdit:focus { border: 1px solid #2563eb; }
+QLineEdit:disabled, QPlainTextEdit:disabled { background: #f3f4f6; }
+QPushButton { border: 1px solid #d5d9de; border-radius: 5px; padding: 5px 12px; background: white; }
+QPushButton:hover { background: #f0f3f7; }
+QPushButton:disabled { color: #aaa; }
+QPushButton#primary { background: #2563eb; color: white; border: none; font-weight: bold; padding: 6px 18px; }
+QPushButton#primary:hover { background: #1d4ed8; }
+QLabel#section { font-weight: bold; color: #222; font-size: 13px; }
+QLabel#hint { color: #888; font-size: 11px; }
+QLabel#warn { color: #b91c1c; font-size: 12px; }
+"""
+
+
+SYSTEM_HOTKEYS = [("search_hotkey", "搜尋全部片語"), ("screenshot_hotkey", "截圖"), ("delay_screenshot_hotkey", "延遲截圖"), ("scroll_hotkey", "捲動截圖"),
                   ("ocr_hotkey", "文字辨識"), ("record_hotkey", "錄影")]
 
 
 class EditorWindow(QWidget):
     recording = pyqtSignal(bool)   # 任一快捷鍵欄位正在錄製（期間要暫停全域快捷鍵）
 
-    def __init__(self, data: dict, on_save):
+    OCCUPIED_MSG = "這組快捷鍵被其他程式佔用，目前按了沒反應（程式會每 10 秒自動重試）。建議換一組。"
+
+    def __init__(self, data: dict, on_save, occupied=None):
         super().__init__(None, Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self.resize(900, 640)
+        self.setObjectName("settings")
+        self.setStyleSheet(SETTINGS_QSS)
+        self.resize(1040, 680)
         self.data = data
         self.on_save = on_save
+        self._occupied_fn = occupied or (lambda: set())
+        self._occupied: set = set()
         self._loading = False
         self._dirty = False
+        self._terms: list[str] = []
         self._update_title()
 
-        # ── 左側：群組 ──
+        def section(text: str) -> QLabel:
+            lbl = QLabel(text)
+            lbl.setObjectName("section")
+            return lbl
+
+        def hint(text: str) -> QLabel:
+            lbl = QLabel(text)
+            lbl.setObjectName("hint")
+            lbl.setWordWrap(True)
+            return lbl
+
+        # ════════ 分頁 1：片語 ════════
+        self.search_edit = QLineEdit()
+        self.search_edit.setPlaceholderText("搜尋片語：標題、內容或群組名稱（Ctrl+F）")
+        self.search_edit.setClearButtonEnabled(True)
+        self.search_edit.textChanged.connect(self._on_search)
+        self.search_info = QLabel()
+        self.search_info.setObjectName("hint")
+        search_row = QHBoxLayout()
+        search_row.addWidget(self.search_edit, 1)
+        search_row.addWidget(self.search_info)
+
+        # 左欄：群組
         self.group_list = QListWidget()
-        g_add, g_del = QPushButton("新增群組"), QPushButton("刪除群組")
-        g_up, g_down = QPushButton("上移"), QPushButton("下移")
+        g_add, g_del = QPushButton("＋ 新增群組"), QPushButton("刪除")
+        g_up, g_down = QPushButton("↑"), QPushButton("↓")
+        g_up.setToolTip("上移")
+        g_down.setToolTip("下移")
         g_add.clicked.connect(self.add_group)
         g_del.clicked.connect(self.delete_group)
         g_up.clicked.connect(lambda: self.move_group(-1))
         g_down.clicked.connect(lambda: self.move_group(1))
-
         left = QWidget()
         lv = QVBoxLayout(left)
-        lv.addWidget(QLabel("快捷鍵群組"))
-        lv.addWidget(self.group_list)
-        row1, row2 = QHBoxLayout(), QHBoxLayout()
-        row1.addWidget(g_add)
-        row1.addWidget(g_del)
-        row2.addWidget(g_up)
-        row2.addWidget(g_down)
-        lv.addLayout(row1)
-        lv.addLayout(row2)
+        lv.setContentsMargins(0, 0, 0, 0)
+        lv.addWidget(section("群組"))
+        lv.addWidget(self.group_list, 1)
+        gb = QHBoxLayout()
+        gb.addWidget(g_add, 1)
+        for b in (g_del, g_up, g_down):
+            gb.addWidget(b)
+        lv.addLayout(gb)
 
-        # ── 右側：群組設定 + 片語 ──
+        # 中欄：群組設定＋片語清單
         self.name_edit = QLineEdit()
         self.hotkey_edit = HotkeyEdit()
         hk_clear = QPushButton("清除")
@@ -4607,73 +4951,55 @@ class EditorWindow(QWidget):
         form.addRow("快捷鍵", hk_row)
 
         self.item_list = QListWidget()
-        i_add, i_del = QPushButton("新增片語"), QPushButton("刪除片語")
-        i_up, i_down = QPushButton("上移"), QPushButton("下移")
+        i_add, i_del = QPushButton("＋ 新增片語"), QPushButton("刪除")
+        i_up, i_down = QPushButton("↑"), QPushButton("↓")
+        i_up.setToolTip("上移")
+        i_down.setToolTip("下移")
         i_add.clicked.connect(self.add_item)
         i_del.clicked.connect(self.delete_item)
         i_up.clicked.connect(lambda: self.move_item(-1))
         i_down.clicked.connect(lambda: self.move_item(1))
-        i_btns = QHBoxLayout()
-        for b in (i_add, i_del, i_up, i_down):
-            i_btns.addWidget(b)
+        self.group_panel = QWidget()
+        mv = QVBoxLayout(self.group_panel)
+        mv.setContentsMargins(0, 0, 0, 0)
+        mv.addWidget(section("群組設定"))
+        mv.addLayout(form)
+        mv.addSpacing(6)
+        mv.addWidget(section("片語"))
+        mv.addWidget(hint("選單中依此順序排列，前 10 條可直接按 1~9、0 選擇；只有一條時按快捷鍵直接貼上"))
+        mv.addWidget(self.item_list, 1)
+        ib = QHBoxLayout()
+        ib.addWidget(i_add, 1)
+        for b in (i_del, i_up, i_down):
+            ib.addWidget(b)
+        mv.addLayout(ib)
 
+        # 右欄：片語內容
         self.title_edit = QLineEdit()
         self.title_edit.setPlaceholderText("選填，留空會用內容的第一行當標題")
         self.text_edit = QPlainTextEdit()
         self.text_edit.setPlaceholderText("要貼上的內容，可以多行")
+        self.count_label = QLabel()
+        self.count_label.setObjectName("hint")
         self.item_panel = QWidget()
         ip = QVBoxLayout(self.item_panel)
         ip.setContentsMargins(0, 0, 0, 0)
-        ip.addWidget(QLabel("標題（顯示在選單上）"))
+        ip.addWidget(section("標題（顯示在選單上）"))
         ip.addWidget(self.title_edit)
-        ip.addWidget(QLabel("內容"))
+        ip.addSpacing(6)
+        ip.addWidget(section("內容"))
         ip.addWidget(self.text_edit, 1)
+        ip.addWidget(self.count_label, 0, Qt.AlignmentFlag.AlignRight)
 
-        items_split = QSplitter(Qt.Orientation.Vertical)
-        list_box = QWidget()
-        lb = QVBoxLayout(list_box)
-        lb.setContentsMargins(0, 0, 0, 0)
-        lb.addWidget(QLabel("片語（選單中依此順序，前 10 條可用 1~9、0 快速選擇）"))
-        lb.addWidget(self.item_list)
-        lb.addLayout(i_btns)
-        items_split.addWidget(list_box)
-        items_split.addWidget(self.item_panel)
-        items_split.setSizes([220, 260])
+        columns = QSplitter(Qt.Orientation.Horizontal)
+        columns.setChildrenCollapsible(False)
+        for w in (left, self.group_panel, self.item_panel):
+            columns.addWidget(w)
+        columns.setSizes([220, 330, 450])
 
-        self.group_panel = QWidget()
-        rv = QVBoxLayout(self.group_panel)
-        rv.addLayout(form)
-        rv.addWidget(items_split, 1)
-
-        splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.addWidget(left)
-        splitter.addWidget(self.group_panel)
-        splitter.setSizes([260, 640])
-
-        # ── 底部 ──
-        save_btn, close_btn = QPushButton("儲存並套用"), QPushButton("關閉")
-        save_btn.setDefault(True)
-        save_btn.clicked.connect(self.save)
-        close_btn.clicked.connect(self.close)
-        import_btn, export_btn = QPushButton("匯入…"), QPushButton("匯出…")
-        import_btn.setToolTip("從 .json 檔匯入片語（可合併或取代）")
-        export_btn.setToolTip("把片語群組匯出成 .json 檔，給同事匯入")
-        import_btn.clicked.connect(self.import_snippets)
-        export_btn.clicked.connect(self.export_snippets)
-        bottom = QHBoxLayout()
-        bottom.addWidget(import_btn)
-        bottom.addWidget(export_btn)
-        bottom.addSpacing(12)
-        bottom.addWidget(QLabel("提示：群組只有一條片語時，按快捷鍵會直接貼上，不跳選單"))
-        bottom.addStretch(1)
-        bottom.addWidget(save_btn)
-        bottom.addWidget(close_btn)
-
-        # ── 上方：截圖／錄影快捷鍵 ──
-        sys_box = QGroupBox("截圖／錄影")
-        sys_grid = QGridLayout(sys_box)
         self.system_edits: dict[str, HotkeyEdit] = {}
-        for row, (key, label) in enumerate(SYSTEM_HOTKEYS):
+
+        def hotkey_row(key: str, label: str) -> QHBoxLayout:
             edit = HotkeyEdit()
             edit.setPlaceholderText("未設定（停用）— 點這裡後按組合鍵")
             edit.set_hotkey(self.data["settings"].get(key, ""))
@@ -4681,21 +5007,55 @@ class EditorWindow(QWidget):
             clear = QPushButton("清除")
             clear.setToolTip(f"清除後{label}功能停用")
             clear.clicked.connect(lambda _c=False, k=key, e=edit: (e.set_hotkey(""), self._on_system_hotkey(k, "")))
-            sys_grid.addWidget(QLabel(label), row, 0)
-            sys_grid.addWidget(edit, row, 1)
-            sys_grid.addWidget(clear, row, 2)
             self.system_edits[key] = edit
-        delay_row = SYSTEM_HOTKEYS.index(("delay_screenshot_hotkey", "延遲截圖"))
+            row = QHBoxLayout()
+            row.addWidget(edit, 1)
+            row.addWidget(clear)
+            return row
+
+        search_form = QFormLayout()
+        search_form.addRow("搜尋全部片語", hotkey_row("search_hotkey", "搜尋全部片語"))
+
+        snip_tab = QWidget()
+        sv = QVBoxLayout(snip_tab)
+        sv.setContentsMargins(14, 14, 14, 10)
+        sv.addLayout(search_row)
+        sv.addWidget(columns, 1)
+        sv.addLayout(search_form)
+        sv.addWidget(hint("按下群組快捷鍵後，選單上方可以直接打字搜尋所有群組的片語；"
+                          "「搜尋全部片語」快捷鍵則是一開始就列出全部片語。"))
+
+        # ════════ 分頁 2：截圖 ════════
+        shot_tab = QWidget()
+        sf = QFormLayout(shot_tab)
+        sf.setContentsMargins(18, 18, 18, 18)
+        sf.setVerticalSpacing(12)
+        sf.addRow(section("快捷鍵"))
+        sf.addRow("截圖", hotkey_row("screenshot_hotkey", "截圖"))
         self.delay_spin = QSpinBox()
         self.delay_spin.setRange(1, 30)
         self.delay_spin.setSuffix(" 秒")
         self.delay_spin.setValue(self.data["settings"]["screenshot_delay"])
         self.delay_spin.setToolTip("按延遲截圖快捷鍵後，倒數幾秒才截圖")
         self.delay_spin.valueChanged.connect(self._on_delay_changed)
-        sys_grid.addWidget(QLabel("　倒數"), delay_row, 3)
-        sys_grid.addWidget(self.delay_spin, delay_row, 4)
+        delay_row = hotkey_row("delay_screenshot_hotkey", "延遲截圖")
+        delay_row.addSpacing(12)
+        delay_row.addWidget(QLabel("倒數"))
+        delay_row.addWidget(self.delay_spin)
+        sf.addRow("延遲截圖", delay_row)
+        sf.addRow("捲動截圖", hotkey_row("scroll_hotkey", "捲動截圖"))
+        sf.addRow("文字辨識", hotkey_row("ocr_hotkey", "文字辨識"))
+        sf.addRow(hint("框選時：拖曳選範圍、點一下選整個視窗、Enter 選整個螢幕、Esc 或右鍵取消。"
+                       "截好的圖會自動複製到剪貼簿，並開啟編輯視窗。"))
 
-        mic_row = len(SYSTEM_HOTKEYS)
+        # ════════ 分頁 3：錄影 ════════
+        rec_tab = QWidget()
+        rf = QFormLayout(rec_tab)
+        rf.setContentsMargins(18, 18, 18, 18)
+        rf.setVerticalSpacing(12)
+        rf.addRow(section("快捷鍵"))
+        rf.addRow("錄影", hotkey_row("record_hotkey", "錄影"))
+        rf.addRow(section("裝置"))
         self.mic_combo = QComboBox()
         self.mic_combo.addItem("系統預設", "")
         saved_mic = self.data["settings"]["record_mic_device"]
@@ -4704,10 +5064,8 @@ class EditorWindow(QWidget):
             self.mic_combo.setCurrentIndex(1)
         self.mic_combo.setToolTip("錄影時使用的麥克風；是否錄麥克風在按下錄影時的面板勾選")
         self.mic_combo.currentIndexChanged.connect(self._on_mic_changed)
-        sys_grid.addWidget(QLabel("錄影麥克風"), mic_row, 0)
-        sys_grid.addWidget(self.mic_combo, mic_row, 1, 1, 2)
+        rf.addRow("麥克風", self.mic_combo)
 
-        cam_row = mic_row + 1
         self.cam_combo = QComboBox()
         self.cam_combo.addItem("自動選擇", "")
         saved_cam = self.data["settings"]["camera_device"]
@@ -4717,6 +5075,7 @@ class EditorWindow(QWidget):
         self.cam_combo.setToolTip("在錄影面板勾選「攝影機」時要用哪一台；沒勾選就不會開啟攝影機")
         self.cam_combo.currentIndexChanged.connect(
             lambda _i: self._set_setting("camera_device", self.cam_combo.currentData() or ""))
+        rf.addRow("攝影機", self.cam_combo)
         self.cam_pos = QComboBox()
         for key, (label, _expr) in CAMERA_POSITIONS.items():
             self.cam_pos.addItem(label, key)
@@ -4728,14 +5087,16 @@ class EditorWindow(QWidget):
         self.cam_size.setValue(self.data["settings"]["camera_size"])
         self.cam_size.setToolTip("攝影機畫面寬度佔錄影畫面寬度的比例")
         self.cam_size.valueChanged.connect(lambda v: self._set_setting("camera_size", v))
-        sys_grid.addWidget(QLabel("攝影機"), cam_row, 0)
-        sys_grid.addWidget(self.cam_combo, cam_row, 1, 1, 2)
-        sys_grid.addWidget(self.cam_pos, cam_row, 3)
-        sys_grid.addWidget(self.cam_size, cam_row, 4)
-        cam_hint = QLabel("預設不開啟，錄影時在面板勾選「攝影機」才會使用")
-        cam_hint.setStyleSheet("color: #888; font-size: 11px;")
-        sys_grid.addWidget(cam_hint, cam_row + 1, 1, 1, 4)
-        sys_grid.setColumnStretch(1, 1)
+        cam_row = QHBoxLayout()
+        cam_row.addWidget(QLabel("位置"))
+        cam_row.addWidget(self.cam_pos)
+        cam_row.addSpacing(12)
+        cam_row.addWidget(QLabel("大小"))
+        cam_row.addWidget(self.cam_size)
+        cam_row.addStretch(1)
+        rf.addRow("攝影機畫面", cam_row)
+        rf.addRow(hint("攝影機每次錄影預設不開啟，要在錄影面板勾選「攝影機」才會使用。"
+                       "麥克風、電腦聲音、點擊效果也在錄影面板勾選。"))
         ffmpeg = find_ffmpeg()
         if ffmpeg:
             Job(list_cameras, ffmpeg).start(self._on_cameras_listed)
@@ -4744,15 +5105,48 @@ class EditorWindow(QWidget):
             self._mic_lister.done.connect(self._on_mics_listed)
             self._mic_lister.start()
 
+        self.tabs = QTabWidget()
+        self.tabs.addTab(snip_tab, "片語")
+        self.tabs.addTab(shot_tab, "截圖")
+        self.tabs.addTab(rec_tab, "錄影")
+        self.tabs.setDocumentMode(False)
+
+        # ── 被佔用的快捷鍵提示 ──
+        self.warn_label = QLabel()
+        self.warn_label.setObjectName("warn")
+        self.warn_label.setWordWrap(True)
+        self.warn_label.hide()
+
+        # ── 底部 ──
+        save_btn, close_btn = QPushButton("儲存並套用"), QPushButton("關閉")
+        save_btn.setObjectName("primary")
+        save_btn.setDefault(True)
+        save_btn.clicked.connect(self.save)
+        close_btn.clicked.connect(self.close)
+        import_btn, export_btn = QPushButton("匯入…"), QPushButton("匯出…")
+        import_btn.setToolTip("從 .json 檔匯入片語（可合併或取代）")
+        export_btn.setToolTip("把片語群組匯出成 .json 檔，給同事匯入")
+        import_btn.clicked.connect(self.import_snippets)
+        export_btn.clicked.connect(self.export_snippets)
+        bottom = QHBoxLayout()
+        bottom.addWidget(import_btn)
+        bottom.addWidget(export_btn)
+        bottom.addStretch(1)
+        bottom.addWidget(save_btn)
+        bottom.addWidget(close_btn)
+
         root = QVBoxLayout(self)
-        root.addWidget(sys_box)
-        root.addWidget(splitter, 1)
+        root.setContentsMargins(12, 12, 12, 12)
+        root.addWidget(self.tabs, 1)
+        root.addWidget(self.warn_label)
         root.addLayout(bottom)
 
         for edit in [self.hotkey_edit, *self.system_edits.values()]:
             edit.recording.connect(self.recording.emit)
+            edit.recording.connect(lambda on: None if on else QTimer.singleShot(300, self._refresh_occupied))
 
         QShortcut(QKeySequence.StandardKey.Save, self, self.save)
+        QShortcut(QKeySequence.StandardKey.Find, self, self._focus_search)
 
         # ── 訊號 ──
         self.group_list.currentRowChanged.connect(self._on_group_selected)
@@ -4762,7 +5156,9 @@ class EditorWindow(QWidget):
         self.title_edit.textEdited.connect(self._on_title)
         self.text_edit.textChanged.connect(self._on_text)
 
+        self._occupied = self._occupied_fn()
         self._refresh_groups(0 if self.data["groups"] else -1)
+        self._refresh_occupied()
 
     # ---- 狀態 ----
     def _update_title(self) -> None:
@@ -4782,10 +5178,36 @@ class EditorWindow(QWidget):
         r = self.item_list.currentRow()
         return g["items"][r] if g and 0 <= r < len(g["items"]) else None
 
-    @staticmethod
-    def _group_label(g: dict) -> str:
+    def _group_label(self, g: dict) -> str:
         hk = format_hotkey(g["hotkey"]) or "（未設定）"
-        return f"{hk}　{g['name'] or '（未命名）'}　({len(g['items'])})"
+        warn = "⚠ " if _hotkey_key(g["hotkey"]) in self._occupied else ""
+        return f"{warn}{hk}　{g['name'] or '（未命名）'}　({len(g['items'])})"
+
+    # ---- 被其他程式佔用的快捷鍵 ----
+    def _refresh_occupied(self) -> None:
+        """依目前註冊狀態，把被佔用的快捷鍵欄位標紅，並在下方列出"""
+        try:
+            if any(e.hasFocus() for e in [self.hotkey_edit, *self.system_edits.values()]):
+                return                     # 錄製中所有快捷鍵都暫時解除，看不出誰被佔用
+        except RuntimeError:
+            return
+        self._occupied = self._occupied_fn()
+        names = []
+        for key, edit in self.system_edits.items():
+            bad = _hotkey_key(edit.value()) in self._occupied
+            edit.set_warning(self.OCCUPIED_MSG if bad else "")
+            if bad:
+                names.append(f"{format_hotkey(edit.value())}（{dict(SYSTEM_HOTKEYS)[key]}）")
+        for g in self.data["groups"]:
+            if _hotkey_key(g["hotkey"]) in self._occupied:
+                names.append(f"{format_hotkey(g['hotkey'])}（{g['name'] or '未命名'}）")
+        g = self._group()
+        self.hotkey_edit.set_warning(self.OCCUPIED_MSG if g and _hotkey_key(g["hotkey"]) in self._occupied else "")
+        for r, grp in enumerate(self.data["groups"]):
+            self.group_list.item(r).setText(self._group_label(grp))
+        self.warn_label.setText("⚠ 以下快捷鍵被其他程式佔用，目前按了沒反應（會自動重試）："
+                                + "、".join(names) if names else "")
+        self.warn_label.setVisible(bool(names))
 
     @staticmethod
     def _item_label(it: dict) -> str:
@@ -4798,6 +5220,7 @@ class EditorWindow(QWidget):
         for g in self.data["groups"]:
             self.group_list.addItem(self._group_label(g))
         self.group_list.setCurrentRow(select)
+        self._apply_group_filter()
         self.group_list.blockSignals(False)
         self._on_group_selected(self.group_list.currentRow())
 
@@ -4809,6 +5232,7 @@ class EditorWindow(QWidget):
             for it in g["items"]:
                 self.item_list.addItem(self._item_label(it))
         self.item_list.setCurrentRow(select)
+        self._apply_item_filter()
         self.item_list.blockSignals(False)
         self._on_item_selected(self.item_list.currentRow())
 
@@ -4822,6 +5246,55 @@ class EditorWindow(QWidget):
         if it:
             self.item_list.item(r).setText(self._item_label(it))
 
+    # ---- 搜尋 ----
+    def _focus_search(self) -> None:
+        self.tabs.setCurrentIndex(0)
+        self.search_edit.setFocus()
+        self.search_edit.selectAll()
+
+    def _item_matches(self, g: dict, it: dict) -> bool:
+        return not self._terms or snippet_matches(self._terms, it["title"], it["text"], g["name"])
+
+    def _on_search(self, text: str) -> None:
+        self._terms = text.lower().split()
+        self.group_list.blockSignals(True)
+        self._apply_group_filter()
+        self.group_list.blockSignals(False)
+        self._on_group_selected(self.group_list.currentRow())
+        total = sum(self._item_matches(g, it) for g in self.data["groups"] for it in g["items"])
+        self.search_info.setText(f"找到 {total} 條" if self._terms else "")
+
+    def _apply_group_filter(self) -> None:
+        """隱藏沒有符合片語的群組；目前選的群組被隱藏時改選第一個符合的"""
+        first_visible = -1
+        for r, g in enumerate(self.data["groups"]):
+            hidden = bool(self._terms) and not any(self._item_matches(g, it) for it in g["items"]) \
+                and not snippet_matches(self._terms, g["name"])
+            self.group_list.setRowHidden(r, hidden)
+            if not hidden and first_visible < 0:
+                first_visible = r
+        cur = self.group_list.currentRow()
+        if cur < 0 or self.group_list.isRowHidden(cur):
+            self.group_list.setCurrentRow(first_visible)
+
+    def _apply_item_filter(self) -> None:
+        g = self._group()
+        if not g:
+            return
+        first_visible = -1
+        for r, it in enumerate(g["items"]):
+            hidden = not self._item_matches(g, it)
+            self.item_list.setRowHidden(r, hidden)
+            if not hidden and first_visible < 0:
+                first_visible = r
+        cur = self.item_list.currentRow()
+        if cur < 0 or self.item_list.isRowHidden(cur):
+            self.item_list.setCurrentRow(first_visible)
+
+    def _clear_search(self) -> None:
+        if self.search_edit.text():
+            self.search_edit.clear()
+
     # ---- 選取 ----
     def _on_group_selected(self, _row: int) -> None:
         g = self._group()
@@ -4829,6 +5302,7 @@ class EditorWindow(QWidget):
         self._loading = True
         self.name_edit.setText(g["name"] if g else "")
         self.hotkey_edit.set_hotkey(g["hotkey"] if g else "")
+        self.hotkey_edit.set_warning(self.OCCUPIED_MSG if g and _hotkey_key(g["hotkey"]) in self._occupied else "")
         self._loading = False
         self._refresh_items(0 if g and g["items"] else -1)
 
@@ -4839,6 +5313,11 @@ class EditorWindow(QWidget):
         self.title_edit.setText(it["title"] if it else "")
         self.text_edit.setPlainText(it["text"] if it else "")
         self._loading = False
+        self._update_count()
+
+    def _update_count(self) -> None:
+        text = self.text_edit.toPlainText()
+        self.count_label.setText(f"{len(text)} 字・{text.count(chr(10)) + 1} 行" if text else "")
 
     # ---- 欄位編輯 ----
     def _on_name(self, text: str) -> None:
@@ -4926,10 +5405,12 @@ class EditorWindow(QWidget):
         if it:
             it["text"] = self.text_edit.toPlainText()
             self._update_item_label()
+            self._update_count()
             self._mark_dirty()
 
     # ---- 群組操作 ----
     def add_group(self) -> None:
+        self._clear_search()
         self.data["groups"].append({"name": "新群組", "hotkey": "", "items": []})
         self._refresh_groups(len(self.data["groups"]) - 1)
         self._mark_dirty()
@@ -4961,6 +5442,7 @@ class EditorWindow(QWidget):
         g = self._group()
         if not g:
             return
+        self._clear_search()
         g["items"].append({"title": "", "text": ""})
         self._refresh_items(len(g["items"]) - 1)
         self._update_group_label()
@@ -5086,6 +5568,7 @@ class EditorWindow(QWidget):
             return False
         self._dirty = False
         self._update_title()
+        QTimer.singleShot(200, self._refresh_occupied)
         return True
 
     def closeEvent(self, e):
@@ -5127,11 +5610,6 @@ class QuickKingApp(QObject):
         self.groups: list[Group] = []
         self.editor: EditorWindow | None = None
 
-        # 隱形的錨點視窗：先讓它成為前景，選單才能接收鍵盤操作
-        self.anchor = QWidget(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
-                              | Qt.WindowType.WindowStaysOnTopHint)
-        self.anchor.resize(1, 1)
-
         self.hotkeys = HotkeyManager(self.win)
         self.hotkeys.triggered.connect(self.on_trigger)
         self.hotkeys.recovered.connect(
@@ -5147,6 +5625,7 @@ class QuickKingApp(QObject):
         self.delay_seconds = 3
         self.ocr_hotkey: Hotkey | None = None
         self.scroll_hotkey: Hotkey | None = None
+        self.search_hotkey: Hotkey | None = None
         self._countdown: CountdownBadge | None = None
         self._rec_opts = {"mic": True, "system": True, "clicks": True, "camera": False}
         self._scroll_session: ScrollCaptureSession | None = None
@@ -5206,6 +5685,7 @@ class QuickKingApp(QObject):
         self.delay_seconds = cfg.delay_seconds
         self.ocr_hotkey = cfg.ocr
         self.scroll_hotkey = cfg.scroll_shot
+        self.search_hotkey = cfg.search
         self._apply_autostart(cfg.autostart)
 
         bindings: dict[tuple, object] = {}
@@ -5215,7 +5695,8 @@ class QuickKingApp(QObject):
             bindings[key], labels[key] = g, f"{format_hotkey(g.hotkey.label)}（{g.name}）"
         for hk, action, name in ((cfg.screenshot, ACTION_SCREENSHOT, "截圖"), (cfg.record, ACTION_RECORD, "錄影"),
                                  (cfg.delay_shot, ACTION_DELAY_SHOT, "延遲截圖"), (cfg.ocr, ACTION_OCR, "文字辨識"),
-                                 (cfg.scroll_shot, ACTION_SCROLL_SHOT, "捲動截圖")):
+                                 (cfg.scroll_shot, ACTION_SCROLL_SHOT, "捲動截圖"),
+                                 (cfg.search, ACTION_SEARCH, "搜尋片語")):
             if hk:
                 key = (hk.mods, hk.vk)
                 bindings[key], labels[key] = action, f"{format_hotkey(hk.label)}（{name}）"
@@ -5281,6 +5762,8 @@ class QuickKingApp(QObject):
     def _rebuild_tray_menu(self) -> None:
         menu = QMenu()
         menu.addAction("設定（片語／快捷鍵）…", self.open_editor)
+        menu.addAction("搜尋片語…" + (f"（{format_hotkey(self.search_hotkey.label)}）" if self.search_hotkey else ""),
+                       lambda: QTimer.singleShot(200, lambda: self.pick_snippet(None, self.win.foreground())))
         shot_label = f"截圖（{format_hotkey(self.screenshot_hotkey.label)}）" if self.screenshot_hotkey else "截圖"
         menu.addAction(shot_label, lambda: QTimer.singleShot(300, self.start_screenshot))  # 等選單收起再截
         delay_menu = menu.addMenu("延遲截圖" + (f"（{format_hotkey(self.delay_hotkey.label)}）"
@@ -5343,7 +5826,7 @@ class QuickKingApp(QObject):
         except ValueError as e:
             QMessageBox.critical(None, APP_NAME, f"{e}\n\n請先修正 snippets.json 再開啟片語管理。")
             return
-        self.editor = EditorWindow(data, self._save_config)
+        self.editor = EditorWindow(data, self._save_config, occupied=self.hotkeys.pending_keys)
         self.editor.recording.connect(self._set_recording)
         self.editor.destroyed.connect(self._on_editor_closed)
         self.editor.show()
@@ -5371,6 +5854,8 @@ class QuickKingApp(QObject):
             self.start_scroll_capture()
         elif target == ACTION_RECORD:
             self.toggle_recording()
+        elif target == ACTION_SEARCH:
+            self.pick_snippet(None, hwnd)
         elif isinstance(target, Group):
             self.on_group(target, hwnd)
 
@@ -5378,42 +5863,28 @@ class QuickKingApp(QObject):
         if len(group.items) == 1:
             self.paste(group.items[0].text, target)
             return
+        self.pick_snippet(group, target)
 
+    def pick_snippet(self, group: Group | None, target) -> None:
+        """顯示可搜尋的片語選單；group=None 時列出所有群組。選好後貼到原本的視窗"""
+        if not any(g.items for g in self.groups):
+            self.notify(APP_TITLE, "還沒有任何片語，請先在設定視窗新增", QSystemTrayIcon.MessageIcon.Information, 3000)
+            return
+        if self.hotkeys.busy:
+            return
         self.hotkeys.busy = True
         try:
-            chosen = self._show_menu(group)
+            picker = SnippetPicker(self.groups, group, self.win)
+            picker.place_near(QCursor.pos())
+            picker.exec()
+            chosen = picker.chosen
+            picker.deleteLater()
         finally:
-            self.anchor.hide()
             self.hotkeys.busy = False
-
         if chosen is None:
             self.win.activate(target)  # 取消時把焦點還給原視窗
             return
-        self.paste(group.items[chosen].text, target)
-
-    def _show_menu(self, group: Group) -> int | None:
-        pos = QCursor.pos()
-        self.anchor.move(pos)
-        self.anchor.show()
-        self.win.activate(int(self.anchor.winId()))
-        self.anchor.activateWindow()
-
-        menu = QMenu(self.anchor)
-        menu.setToolTipsVisible(True)
-        header = menu.addAction(f"{group.name}　（{format_hotkey(group.hotkey.label)}）")
-        header.setEnabled(False)
-        menu.addSeparator()
-
-        for i, s in enumerate(group.items):
-            label = s.title.replace("&", "&&")
-            if i < 10:
-                label = f"&{(i + 1) % 10}　{label}"   # 選單開著時可直接按 1~9、0 選擇
-            act = menu.addAction(label)
-            act.setData(i)
-            act.setToolTip(s.text[:300])
-
-        act = menu.exec(pos)
-        return act.data() if act is not None else None
+        self.paste(chosen.text, target)
 
     # ---- 區域選取（截圖／錄影共用）----
     def _start_pick(self, purpose: str, hint: str, allow_full: bool) -> None:
