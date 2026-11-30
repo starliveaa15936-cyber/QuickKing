@@ -16,7 +16,7 @@ datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 
 
 a = Analysis(
-    ['quickpaste.py'],
+    ['quickking.py'],
     pathex=[],
     binaries=binaries,
     datas=datas,
@@ -35,7 +35,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name='QuickPaste',
+    name='QuickKing',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -46,7 +46,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=['quickpaste.ico'],
+    icon=['quickking.ico'],
 )
 coll = COLLECT(
     exe,
@@ -55,5 +55,5 @@ coll = COLLECT(
     strip=False,
     upx=True,
     upx_exclude=[],
-    name='QuickPaste',
+    name='QuickKing',
 )

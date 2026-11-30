@@ -1,10 +1,10 @@
 @echo off
 setlocal
 REM ============================================================
-REM  QuickPaste build script
-REM  Put this file, quickpaste.py and quickpaste.ico in the same
+REM  QuickKing (formerly QuickPaste) build script
+REM  Put this file, quickking.py and quickking.ico in the same
 REM  folder, then double-click this file.
-REM  Output: dist\QuickPaste\QuickPaste.exe
+REM  Output: dist\QuickKing\QuickKing.exe
 REM
 REM  build.bat         normal build (fast: reuses packages and cache)
 REM  build.bat clean   rebuild everything from scratch
@@ -24,7 +24,7 @@ if /i "%~1"=="update" (
 )
 
 REM ---- 1. Dedicated build environment (created only once) ----
-REM      Only the packages QuickPaste needs are installed here, so packages from
+REM      Only the packages QuickKing needs are installed here, so packages from
 REM      your other projects (torch, scipy, numba...) can never end up in the build.
 if not exist "%PY%" (
     echo [1/5] Creating build environment ^(first time only^)...
@@ -55,8 +55,8 @@ REM      Its other engines (torch / paddle / openvino / mnn) and unrelated heavy
 REM      packages are excluded explicitly.
 echo [2/5] Building...
 "%PY%" -m PyInstaller --noconfirm %CLEAN% --windowed --log-level WARN ^
-  --name QuickPaste ^
-  --icon quickpaste.ico ^
+  --name QuickKing ^
+  --icon quickking.ico ^
   --collect-data soundcard ^
   --collect-all winrt ^
   --collect-data rapidocr ^
@@ -97,12 +97,12 @@ echo [2/5] Building...
   --exclude-module PyQt6.QtBluetooth ^
   --exclude-module PyQt6.QtSql ^
   --exclude-module PyQt6.QtTest ^
-  quickpaste.py
+  quickking.py
 if errorlevel 1 goto :fail
 
-REM ---- 3. Remove files QuickPaste never uses ----
+REM ---- 3. Remove files QuickKing never uses ----
 echo [3/5] Removing unused files...
-set INT=dist\QuickPaste\_internal
+set INT=dist\QuickKing\_internal
 REM  OpenCV's own video FFmpeg (OCR only needs image functions)
 del /q "%INT%\cv2\opencv_videoio_ffmpeg*.dll" 2>nul
 REM  Qt software OpenGL fallback (only for machines without a graphics driver)
@@ -113,26 +113,26 @@ if exist "%INT%\PyQt6\Qt6\translations" rmdir /s /q "%INT%\PyQt6\Qt6\translation
 REM ---- 4. ffmpeg.exe ----
 echo [4/5] Copying ffmpeg.exe...
 REM  Let Python copy it directly (avoids cmd quote handling problems in "for /f")
-"%PY%" -c "import imageio_ffmpeg, shutil; shutil.copyfile(imageio_ffmpeg.get_ffmpeg_exe(), r'dist\QuickPaste\ffmpeg.exe')"
-if not exist "dist\QuickPaste\ffmpeg.exe" (
+"%PY%" -c "import imageio_ffmpeg, shutil; shutil.copyfile(imageio_ffmpeg.get_ffmpeg_exe(), r'dist\QuickKing\ffmpeg.exe')"
+if not exist "dist\QuickKing\ffmpeg.exe" (
     echo  ffmpeg.exe was not copied - recording will not work.
     goto :fail
 )
 
 REM ---- 5. Settings ----
 echo [5/5] Copying existing settings (if any)...
-if exist snippets.json copy /y snippets.json "dist\QuickPaste\snippets.json" >nul
+if exist snippets.json copy /y snippets.json "dist\QuickKing\snippets.json" >nul
 
 echo.
 echo ============================================================
-echo  Done!  dist\QuickPaste\QuickPaste.exe
+echo  Done!  dist\QuickKing\QuickKing.exe
 echo  Started  %START%
 echo  Finished %TIME%
 echo ------------------------------------------------------------
-powershell -NoProfile -Command "$d='dist\QuickPaste'; ' Total size: {0:N0} MB' -f ((Get-ChildItem $d -Recurse -File | Measure-Object Length -Sum).Sum/1MB); ' Largest files:'; Get-ChildItem $d -Recurse -File | Sort-Object Length -Descending | Select-Object -First 10 | ForEach-Object { '   {0,7:N1} MB  {1}' -f ($_.Length/1MB), $_.FullName.Substring((Resolve-Path $d).Path.Length) }"
+powershell -NoProfile -Command "$d='dist\QuickKing'; ' Total size: {0:N0} MB' -f ((Get-ChildItem $d -Recurse -File | Measure-Object Length -Sum).Sum/1MB); ' Largest files:'; Get-ChildItem $d -Recurse -File | Sort-Object Length -Descending | Select-Object -First 10 | ForEach-Object { '   {0,7:N1} MB  {1}' -f ($_.Length/1MB), $_.FullName.Substring((Resolve-Path $d).Path.Length) }"
 echo ------------------------------------------------------------
-echo  Copy the whole "dist\QuickPaste" folder to where you want it.
-echo  To share: zip ONLY the "dist\QuickPaste" folder.
+echo  Copy the whole "dist\QuickKing" folder to where you want it.
+echo  To share: zip ONLY the "dist\QuickKing" folder.
 echo ============================================================
 pause
 exit /b 0

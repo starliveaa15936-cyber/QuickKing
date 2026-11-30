@@ -8,6 +8,7 @@ __pycache__/
 *.pyc
 
 # 執行時產生的檔案
+quickking.log*
 quickpaste.log*
 *.json.tmp
 .write_test

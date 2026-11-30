@@ -1,5 +1,5 @@
 """
-QuickPaste — 快捷片語貼上工具（Windows 版 v1.5）
+QuickKing 快捷王 — 快捷片語貼上＋截圖＋錄影工具（Windows 版 v1.6，前身為 QuickPaste）
 
 功能：
   - 系統匣常駐，雙擊圖示開啟「設定」視窗（片語、截圖／錄影快捷鍵）
@@ -12,7 +12,7 @@ QuickPaste — 快捷片語貼上工具（Windows 版 v1.5）
   - 快捷鍵由 Windows 直接註冊（RegisterHotKey），不會被系統移除；被其他程式佔用時會提示
   - 快捷鍵不會再傳給前景程式（例如瀏覽器的 Ctrl+1 不會切換分頁）
   - 貼上前等修飾鍵放開；貼上後自動還原剪貼簿，片語不會留在 Win+V 剪貼簿歷程
-  - 錯誤記錄檔 quickpaste.log（系統匣右鍵可開啟）
+  - 錯誤記錄檔 quickking.log（系統匣右鍵可開啟）
   - 區域截圖（預設 Ctrl+Shift+X）：拖曳框選後自動複製到剪貼簿，並開啟截圖編輯視窗
   - 截圖編輯（物件式）：矩形／橢圓／箭頭／畫筆／螢光筆／馬賽克／文字，畫完可移動、調整大小、改樣式、刪除
   - 截圖分頁：所有截圖在同一個編輯視窗，各自一個分頁；「疊加到分頁」可把一張直接蓋到另一張上
@@ -26,8 +26,8 @@ QuickPaste — 快捷片語貼上工具（Windows 版 v1.5）
 安裝：pip install PyQt6 soundcard numpy imageio-ffmpeg rapidocr onnxruntime winrt-runtime winrt-Windows.Media.Ocr
       winrt-Windows.Globalization winrt-Windows.Graphics.Imaging winrt-Windows.Storage.Streams
       winrt-Windows.Foundation winrt-Windows.Foundation.Collections
-錄影用的 FFmpeg 由 imageio-ffmpeg 提供；也可改放 ffmpeg.exe 在 quickpaste.py 同一個資料夾
-執行：pythonw quickpaste.py（或 python quickpaste.py）
+錄影用的 FFmpeg 由 imageio-ffmpeg 提供；也可改放 ffmpeg.exe 在 quickking.py 同一個資料夾
+執行：pythonw quickking.py（或 python quickking.py）
 設定：同資料夾下的 snippets.json（第一次執行會自動產生空白設定，片語在設定視窗新增）
 """
 
@@ -65,16 +65,18 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, Q
                              QSpinBox, QSplitter, QSystemTrayIcon, QTabWidget, QToolButton, QToolTip,
                              QVBoxLayout, QWidget)
 
-APP_NAME = "QuickPaste"
+APP_NAME = "QuickKing"                  # 內部識別用：開機啟動項目、防重複執行、資料夾名稱
+APP_TITLE = "QuickKing 快捷王"          # 顯示給使用者看的名稱
+LEGACY_NAME = "QuickPaste"              # 舊版名稱：第一次啟動時沿用它的設定、移除它的開機啟動
 APP_DIR = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
-VERSION = "1.5"
+VERSION = "1.6"
 
 log = logging.getLogger(APP_NAME)
 LOG_PATH: Path | None = None
 
 
 def _writable_dir() -> Path:
-    """記錄檔放在程式資料夾；沒有寫入權限時改放 %LOCALAPPDATA%\\QuickPaste"""
+    """記錄檔放在程式資料夾；沒有寫入權限時改放 %LOCALAPPDATA%\\QuickKing"""
     candidates = [APP_DIR, Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / APP_NAME]
     for d in candidates:
         try:
@@ -89,9 +91,9 @@ def _writable_dir() -> Path:
 
 
 def setup_logging() -> None:
-    """寫入 quickpaste.log（最多 1MB × 4 份）；沒被攔到的例外也記下來，而且不會讓程式直接當掉"""
+    """寫入 quickking.log（最多 1MB × 4 份）；沒被攔到的例外也記下來，而且不會讓程式直接當掉"""
     global LOG_PATH
-    LOG_PATH = _writable_dir() / "quickpaste.log"
+    LOG_PATH = _writable_dir() / "quickking.log"
     handler = RotatingFileHandler(LOG_PATH, maxBytes=1_000_000, backupCount=3, encoding="utf-8")
     handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(threadName)s: %(message)s"))
     log.addHandler(handler)
@@ -109,7 +111,7 @@ def setup_logging() -> None:
 
 
 def _config_path() -> Path:
-    """設定檔放在程式資料夾；裝在 Program Files 之類沒有寫入權限的地方時，改放 %LOCALAPPDATA%\\QuickPaste，
+    """設定檔放在程式資料夾；裝在 Program Files 之類沒有寫入權限的地方時，改放 %LOCALAPPDATA%\\QuickKing，
     並把程式資料夾裡原本的 snippets.json 複製過去當起點（否則改了設定也存不起來）"""
     local = APP_DIR / "snippets.json"
     folder = _writable_dir()
@@ -356,7 +358,7 @@ def load_config(path: Path) -> Config:
     return parse_config(read_raw(path))
 
 
-EXPORT_TYPE = "quickpaste-snippets"
+EXPORT_TYPE = "quickpaste-snippets"     # 沿用舊值：新舊版本匯出的片語檔可以互相匯入
 
 
 def _hotkey_key(text: str) -> tuple | None:
@@ -455,6 +457,76 @@ def autostart_command() -> str:
     return f'"{pythonw if pythonw.exists() else exe}" "{Path(__file__).resolve()}"'
 
 
+def read_run_value(name: str) -> str | None:
+    """讀取目前使用者某個開機啟動項目的指令；沒有時回傳 None"""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_READ) as key:
+            return str(winreg.QueryValueEx(key, name)[0])
+    except OSError:
+        return None
+
+
+def delete_run_value(name: str) -> None:
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+            winreg.DeleteValue(key, name)
+    except OSError:
+        pass
+
+
+def _run_target_dir(cmd: str) -> Path | None:
+    """開機啟動指令 → 程式所在資料夾。打包版："...\\QuickPaste.exe"；原始碼版："pythonw.exe" "...\\quickpaste.py" """
+    quoted = re.findall(r'"([^"]+)"', cmd)
+    target = quoted[-1] if quoted else (cmd.strip().split(" ")[0] if cmd.strip() else "")
+    return Path(target).parent if target else None
+
+
+def legacy_config_candidates(run_cmd: str | None) -> list[Path]:
+    """舊版 QuickPaste 的設定檔可能在：開機啟動指向的程式資料夾、%LOCALAPPDATA%\\QuickPaste、隔壁的 QuickPaste 資料夾"""
+    folders = []
+    if run_cmd:
+        d = _run_target_dir(run_cmd)
+        if d is not None:
+            folders.append(d)
+    folders.append(Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / LEGACY_NAME)
+    folders.append(APP_DIR.parent / LEGACY_NAME)
+    seen, result = set(), []
+    for f in folders:
+        p = f / "snippets.json"
+        if str(p).lower() not in seen:
+            seen.add(str(p).lower())
+            result.append(p)
+    return result
+
+
+def migrate_from_legacy(config_path: Path, run_cmd: str | None) -> Path | None:
+    """從 QuickPaste 升級：沿用舊版的片語設定。回傳沿用的舊設定檔路徑（沒有沿用時回傳 None）。
+    - 新設定檔還不存在 → 直接複製舊的
+    - 舊版還設著開機啟動（代表這台電腦一直在用舊版），而舊設定比較新、內容不同 → 新的先備份成 .bak 再換成舊的
+      （打包時 build.bat 可能放進一份比較舊的 snippets.json）"""
+    try:
+        target = config_path.resolve()
+        candidates = legacy_config_candidates(run_cmd)
+        if any(c.resolve() == target for c in candidates):   # 新版就裝在舊版資料夾：設定檔本來就是同一份，不用搬
+            return None
+        for src in candidates:
+            if not src.exists():
+                continue
+            if config_path.exists():
+                if run_cmd is None or src.stat().st_mtime <= config_path.stat().st_mtime \
+                        or src.read_bytes() == config_path.read_bytes():
+                    return None
+                shutil.copy2(config_path, config_path.with_suffix(".json.bak"))
+            config_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, config_path)
+            return src
+    except OSError as e:
+        log.warning(f"沿用舊版設定失敗：{e}")
+    return None
+
+
 def set_autostart(enabled: bool) -> None:
     """寫入／移除目前使用者的開機啟動項目（不需要系統管理員權限）。
     每次啟動都會重寫，所以資料夾搬家後路徑也會自動更新。"""
@@ -472,14 +544,21 @@ def set_autostart(enabled: bool) -> None:
 _INSTANCE_MUTEX = None
 
 
-def acquire_single_instance() -> bool:
-    """用具名 Mutex 確保同一個使用者只執行一個 QuickPaste；已在執行時回傳 False"""
+def acquire_single_instance() -> str:
+    """用具名 Mutex 確保同一個使用者只執行一個。回傳 "ok"、"running"（已在執行）或 "legacy"（舊版 QuickPaste 執行中）。
+    同時佔住舊版的 Mutex：新舊版不會同時執行、互搶快捷鍵（之後再開舊版，它會說「已經在執行中」）"""
     global _INSTANCE_MUTEX
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     k32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
     k32.CreateMutexW.restype = wintypes.HANDLE
-    _INSTANCE_MUTEX = k32.CreateMutexW(None, False, f"Local\\{APP_NAME}_SingleInstance")
-    return ctypes.get_last_error() != 183   # ERROR_ALREADY_EXISTS
+    mine = k32.CreateMutexW(None, False, f"Local\\{APP_NAME}_SingleInstance")
+    if ctypes.get_last_error() == 183:      # ERROR_ALREADY_EXISTS
+        return "running"
+    legacy = k32.CreateMutexW(None, False, f"Local\\{LEGACY_NAME}_SingleInstance")
+    if ctypes.get_last_error() == 183:
+        return "legacy"
+    _INSTANCE_MUTEX = (mine, legacy)
+    return "ok"
 
 
 class MONITORINFO(ctypes.Structure):
@@ -3046,7 +3125,7 @@ class Recorder(QObject):
 
     # ---- 錄影流程 ----
     def start(self) -> None:
-        self.tmp = Path(tempfile.mkdtemp(prefix="quickpaste_rec_"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="quickking_rec_"))
         self._start_segment()
 
     def _start_segment(self) -> None:
@@ -4684,7 +4763,7 @@ class EditorWindow(QWidget):
 
     # ---- 狀態 ----
     def _update_title(self) -> None:
-        self.setWindowTitle(f"{APP_NAME} 設定{' *' if self._dirty else ''}")
+        self.setWindowTitle(f"{APP_TITLE} 設定{' *' if self._dirty else ''}")
 
     def _mark_dirty(self) -> None:
         if not self._dirty:
@@ -4932,9 +5011,9 @@ class EditorWindow(QWidget):
             elif box.clickedButton() is not all_btn:
                 return
 
-        name = f"QuickPaste片語_{QDateTime.currentDateTime().toString('yyyyMMdd')}.json"
+        name = f"QuickKing片語_{QDateTime.currentDateTime().toString('yyyyMMdd')}.json"
         path, _ = QFileDialog.getSaveFileName(self, "匯出片語", str(Path(self._documents_dir()) / name),
-                                              "QuickPaste 片語 (*.json)")
+                                              "QuickKing 片語 (*.json)")
         if not path:
             return
         dest = Path(path) if Path(path).suffix.lower() == ".json" else Path(path).with_suffix(".json")
@@ -4948,7 +5027,7 @@ class EditorWindow(QWidget):
         QMessageBox.information(self, "匯出完成", f"已匯出 {len(payload['groups'])} 組、{count} 條片語到：\n{dest}")
 
     def import_snippets(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "匯入片語", self._documents_dir(), "QuickPaste 片語 (*.json)")
+        path, _ = QFileDialog.getOpenFileName(self, "匯入片語", self._documents_dir(), "QuickKing 片語 (*.json)")
         if not path:
             return
         try:
@@ -5037,7 +5116,7 @@ def make_tray_icon() -> QIcon:
     return QIcon(pm)
 
 
-class QuickPasteApp(QObject):
+class QuickKingApp(QObject):
     def __init__(self, qapp: QApplication):
         super().__init__()
         self.qapp = qapp
@@ -5078,7 +5157,7 @@ class QuickPasteApp(QObject):
         self.autostart = True
 
         self.tray = QSystemTrayIcon(make_tray_icon())
-        self.tray.setToolTip(f"{APP_NAME}（雙擊開啟設定）")
+        self.tray.setToolTip(f"{APP_TITLE}｜片語・截圖・錄影（雙擊開啟設定）")
         self.tray.activated.connect(self._on_tray_activated)
         self.tray.show()
 
@@ -5435,11 +5514,11 @@ class QuickPasteApp(QObject):
             log.warning(f"找不到 FFmpeg（已檢查 {APP_DIR / 'ffmpeg.exe'}）")
             if getattr(sys, "frozen", False):          # 打包版：同事的電腦沒有 Python，不能叫他 pip install
                 msg = (f"找不到錄影元件 ffmpeg.exe，無法錄影。\n\n它應該放在：\n{APP_DIR / 'ffmpeg.exe'}\n\n"
-                       "可能是複製資料夾時漏掉了，或被防毒軟體移除。請向提供 QuickPaste 的人"
+                       "可能是複製資料夾時漏掉了，或被防毒軟體移除。請向提供 QuickKing 的人"
                        "重新取得完整的資料夾；如果是被防毒軟體移除，請到「Windows 安全性 → 保護歷程記錄」還原。")
             else:
                 msg = ("找不到 FFmpeg，無法錄影。\n\n請在命令提示字元執行：\npip install imageio-ffmpeg\n\n"
-                       "安裝完成後重新啟動 QuickPaste 即可。")
+                       "安裝完成後重新啟動 QuickKing 即可。")
             QMessageBox.warning(None, APP_NAME, msg)
             return
         if self.hotkeys.busy:
@@ -5711,12 +5790,29 @@ def main() -> None:
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     app.setWindowIcon(make_tray_icon())
-    if not acquire_single_instance():
-        QMessageBox.information(None, APP_NAME, "QuickPaste 已經在執行中了。\n\n請到右下角系統匣找藍色的 Q 圖示。")
+    instance = acquire_single_instance()
+    if instance == "running":
+        QMessageBox.information(None, APP_TITLE, f"{APP_TITLE} 已經在執行中了。\n\n請到右下角系統匣找藍色的 Q 圖示。")
+        sys.exit(0)
+    if instance == "legacy":
+        QMessageBox.information(None, APP_TITLE,
+                                f"舊版 {LEGACY_NAME} 還在執行中。\n\n請先在右下角系統匣的藍色 Q 圖示按右鍵 →「結束」，"
+                                f"再重新開啟 {APP_TITLE}。\n（新版會自動沿用舊版的片語設定）")
         sys.exit(0)
     if not QSystemTrayIcon.isSystemTrayAvailable():
         sys.exit("找不到系統匣")
-    _ = QuickPasteApp(app)
+    # 從 QuickPaste 升級：沿用舊設定，並移除舊版的開機啟動（否則開機會兩個一起開）
+    legacy_run = read_run_value(LEGACY_NAME)
+    migrated = migrate_from_legacy(CONFIG_PATH, legacy_run)
+    if migrated is not None:
+        log.info(f"已沿用舊版 {LEGACY_NAME} 的設定：{migrated}")
+    if legacy_run is not None:
+        delete_run_value(LEGACY_NAME)
+        log.info(f"已移除舊版 {LEGACY_NAME} 的開機啟動：{legacy_run}")
+    king = QuickKingApp(app)
+    if migrated is not None:
+        king.notify(APP_TITLE, f"已從 {LEGACY_NAME} 升級，沿用原本的片語設定",
+                    QSystemTrayIcon.MessageIcon.Information, 5000)
     code = app.exec()
     log.info("結束")
     sys.exit(code)

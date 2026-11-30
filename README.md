@@ -1,4 +1,6 @@
-# QuickPaste
+# QuickKing 快捷王
+
+**片語・截圖・錄影**，一個常駐小工具全包（前身為 QuickPaste）。
 
 Windows 上的快捷片語貼上工具，另外內建截圖、標註、釘選、文字辨識、捲動長截圖與螢幕錄影。
 
@@ -10,7 +12,7 @@ Windows 上的快捷片語貼上工具，另外內建截圖、標註、釘選、
 
 ## 目錄
 
-1. [安裝](#安裝)
+1. [安裝](#安裝)（[從 QuickPaste 升級](#從-quickpaste-升級)）
 2. [第一次設定片語](#第一次設定片語)
 3. [日常使用：貼上片語](#日常使用貼上片語)
 4. [截圖與標註](#截圖與標註)
@@ -29,12 +31,30 @@ Windows 上的快捷片語貼上工具，另外內建截圖、標註、釘選、
 
 ### 一般使用者（打包版）
 
-1. 取得整個 `QuickPaste` 資料夾（裡面有 `QuickPaste.exe`、`ffmpeg.exe`、`_internal` 資料夾）。
-   **請整個資料夾一起複製**，只拿 `QuickPaste.exe` 無法執行。
-2. 放到你想放的位置（例如 `D:\Tools\QuickPaste`），雙擊 `QuickPaste.exe`。
+1. 取得整個 `QuickKing` 資料夾（裡面有 `QuickKing.exe`、`ffmpeg.exe`、`_internal` 資料夾）。
+   **請整個資料夾一起複製**，只拿 `QuickKing.exe` 無法執行。
+2. 放到你想放的位置（例如 `D:\Tools\QuickKing`），雙擊 `QuickKing.exe`。
 3. 右下角系統匣出現藍色 **Q** 圖示就代表啟動成功（可能藏在 `^` 展開的隱藏圖示裡）。
 
 > 第一次執行會自動設定成開機啟動。資料夾搬家後重新開一次程式，開機啟動的路徑會自動更新。
+
+### 從 QuickPaste 升級
+
+QuickKing 是 QuickPaste 改名後的新版本，升級時**片語不會不見**：
+
+1. 先在系統匣的藍色 Q 圖示按右鍵 →「結束」，關掉舊版 QuickPaste。
+2. 把新的 `QuickKing` 資料夾放到想放的位置，雙擊 `QuickKing.exe`。
+3. 第一次啟動時會自動：
+   - 沿用舊版的 `snippets.json`（片語、快捷鍵、設定），並跳出「已從 QuickPaste 升級」通知
+   - 移除舊版的開機啟動，之後開機只會啟動 QuickKing
+4. 確認片語都在之後，舊的 `QuickPaste` 資料夾就可以刪除。
+
+補充：
+
+- 新版資料夾裡如果已經有一份比較舊的 `snippets.json`，會先備份成 `snippets.json.bak`，再換成舊版正在用的那份。
+- 新舊版不會同時執行：舊版還開著時，QuickKing 會提醒你先結束它。
+- 舊版匯出的片語 `.json` 檔，新版可以直接匯入，反過來也可以。
+- 截圖、錄影的預設資料夾改成「圖片\QuickKing」「影片\QuickKing」；舊資料夾裡的檔案不會被移動。
 
 ### 從原始碼執行
 
@@ -42,7 +62,7 @@ Windows 上的快捷片語貼上工具，另外內建截圖、標註、釘選、
 
 ```powershell
 pip install PyQt6 soundcard numpy imageio-ffmpeg rapidocr onnxruntime winrt-runtime winrt-Windows.Media.Ocr winrt-Windows.Globalization winrt-Windows.Graphics.Imaging winrt-Windows.Storage.Streams winrt-Windows.Foundation winrt-Windows.Foundation.Collections
-pythonw quickpaste.py
+pythonw quickking.py
 ```
 
 只想用片語功能的話，`pip install PyQt6` 就夠了；其他套件分別是錄影聲音、錄影、文字辨識需要的。
@@ -78,7 +98,7 @@ pythonw quickpaste.py
 
 - 會等你放開 `Ctrl`/`Shift` 等按鍵才貼，避免變成別的組合鍵。
 - 貼上後會把剪貼簿**還原成你原本複製的內容**，片語也不會留在 `Win+V` 剪貼簿歷程裡。
-- 快捷鍵會被 QuickPaste 攔下，不會再傳給目前的程式（例如瀏覽器的 `Ctrl+1` 不會切換分頁）。
+- 快捷鍵會被 QuickKing 攔下，不會再傳給目前的程式（例如瀏覽器的 `Ctrl+1` 不會切換分頁）。
 
 ---
 
@@ -106,7 +126,7 @@ pythonw quickpaste.py
 |---|---|
 | `Ctrl+C` | 複製到剪貼簿 |
 | `Ctrl+S` | 另存新檔（PNG / JPG） |
-| `Ctrl+Shift+S` | 快速存檔：直接存 PNG 到「圖片\QuickPaste」或上次的資料夾 |
+| `Ctrl+Shift+S` | 快速存檔：直接存 PNG 到「圖片\QuickKing」或上次的資料夾 |
 | `Ctrl+T` | 釘選到螢幕（浮在最上層的小視窗） |
 | `Ctrl+Shift+O` | 辨識圖中文字（用裁切工具框出範圍時只辨識框內） |
 | `Ctrl+V` | 把剪貼簿的圖片疊到目前分頁（也可以直接拖圖片檔進來） |
@@ -172,7 +192,7 @@ pythonw quickpaste.py
 - 錄影中：範圍外圍有紅框，控制條可以 **暫停／繼續**、**停止**（紅框和控制條不會被錄進去）
 - 再按一次 `Ctrl+Shift+R` 也可以停止
 - 停止後會開啟預覽視窗：可以播放、設定開始／結束時間（剪頭去尾），存成 **MP4** 或 **GIF**
-- 預設儲存位置是「影片\QuickPaste」
+- 預設儲存位置是「影片\QuickKing」
 
 ---
 
@@ -207,11 +227,11 @@ pythonw quickpaste.py
 
 | 檔案 | 位置 | 內容 |
 |---|---|---|
-| `snippets.json` | `QuickPaste.exe` 同一個資料夾 | 所有片語、快捷鍵與設定 |
-| `quickpaste.log` | 同上 | 錯誤與狀態記錄（最多 1MB × 4 份） |
+| `snippets.json` | `QuickKing.exe` 同一個資料夾 | 所有片語、快捷鍵與設定 |
+| `quickking.log` | 同上 | 錯誤與狀態記錄（最多 1MB × 4 份） |
 
 如果程式資料夾沒有寫入權限（例如放在 `C:\Program Files`），兩個檔案會改存在
-`%LOCALAPPDATA%\QuickPaste`。
+`%LOCALAPPDATA%\QuickKing`。
 
 > **備份**：重灌或換電腦前，把 `snippets.json` 複製起來就好。
 > 這個檔案含有你的片語內容，已經列在 `.gitignore`，不會被上傳到 Git。
@@ -222,30 +242,33 @@ pythonw quickpaste.py
 
 **快捷鍵按了沒反應，系統匣跳出「部分快捷鍵無法使用」**
 那組快捷鍵被其他程式佔用了（常見的是其他截圖工具、輸入法、聊天軟體）。
-QuickPaste 會每 10 秒自動重試，搶回來時會通知「快捷鍵已恢復可用」。
+QuickKing 會每 10 秒自動重試，搶回來時會通知「快捷鍵已恢復可用」。
 一直沒恢復的話，請關掉對方程式的那組快捷鍵，或在設定視窗換一組。
 
 **某些視窗貼不進去**
 以「系統管理員身分」執行的程式，Windows 不允許一般程式對它模擬按鍵。
-請以系統管理員身分執行 QuickPaste，或改用一般權限開啟那個程式。
+請以系統管理員身分執行 QuickKing，或改用一般權限開啟那個程式。
 
 **貼出來的是舊的剪貼簿內容**
 目標程式反應太慢（例如遠端桌面），還沒讀取剪貼簿就被還原了。程式會等 1 秒才還原；
-仍然發生的話請回報，並附上 `quickpaste.log`。
+仍然發生的話請回報，並附上 `quickking.log`。
 
 **按錄影出現「找不到錄影元件 ffmpeg.exe」**
-`ffmpeg.exe` 必須和 `QuickPaste.exe` 放在同一個資料夾。可能是複製時漏掉，
+`ffmpeg.exe` 必須和 `QuickKing.exe` 放在同一個資料夾。可能是複製時漏掉，
 或被防毒軟體移除（請到「Windows 安全性 → 保護歷程記錄」還原）。
 
 **文字辨識中文辨識不出來**
 打包版內附 RapidOCR，不需要額外安裝。如果只剩 Windows 內建 OCR 可用，請到
 「設定 → 時間與語言 → 語言與地區 → 中文（繁體，台灣）→ 語言選項」安裝「光學字元辨識」。
 
-**開啟時說「QuickPaste 已經在執行中了」**
-同一個使用者只能執行一個 QuickPaste，請到系統匣找藍色 Q 圖示。
+**開啟時說「QuickKing 已經在執行中了」**
+同一個使用者只能執行一個 QuickKing，請到系統匣找藍色 Q 圖示。
+
+**開啟時說「舊版 QuickPaste 還在執行中」**
+請先在系統匣的 Q 圖示按右鍵 →「結束」，再開啟 QuickKing。詳見[從 QuickPaste 升級](#從-quickpaste-升級)。
 
 **發生問題要回報**
-系統匣右鍵 →「開啟記錄檔」，把 `quickpaste.log` 的內容一起提供。
+系統匣右鍵 →「開啟記錄檔」，把 `quickking.log` 的內容一起提供。
 
 ---
 
@@ -255,10 +278,10 @@ QuickPaste 會每 10 秒自動重試，搶回來時會通知「快捷鍵已恢�
 
 | 檔案 | 說明 |
 |---|---|
-| `quickpaste.py` | 全部程式碼 |
-| `build.bat` | 打包腳本，產生 `dist\QuickPaste\QuickPaste.exe` |
-| `QuickPaste.spec` | PyInstaller 設定（由 `build.bat` 產生） |
-| `quickpaste.ico` | 程式圖示 |
+| `quickking.py` | 全部程式碼 |
+| `build.bat` | 打包腳本，產生 `dist\QuickKing\QuickKing.exe` |
+| `QuickKing.spec` | PyInstaller 設定（由 `build.bat` 產生） |
+| `quickking.ico` | 程式圖示 |
 
 ### 打包成 exe
 
@@ -271,7 +294,7 @@ QuickPaste 會每 10 秒自動重試，搶回來時會通知「快捷鍵已恢�
 | `build.bat update` | 重新安裝／更新套件後再打包 |
 
 第一次執行會在 `.buildenv` 建立專用的 Python 環境並安裝套件，需要幾分鐘。
-完成後把整個 `dist\QuickPaste` 資料夾壓縮給別人即可；
+完成後把整個 `dist\QuickKing` 資料夾壓縮給別人即可；
 如果專案資料夾有 `snippets.json`，會一起複製進去。
 
 ### 版本控制
