@@ -1890,6 +1890,7 @@ class ShotScene(QGraphicsScene):
 
     image_inserted = pyqtSignal()
     base_changed = pyqtSignal()     # 裁切後底圖尺寸改變
+    shape_finished = pyqtSignal(str)   # 拖曳畫完一個物件（參數：物件種類）
 
     def __init__(self, base: QImage, on_commit):
         super().__init__(QRectF(base.rect()))
@@ -2211,6 +2212,7 @@ class ShotScene(QGraphicsScene):
                 item.finish_drag()
                 item.setSelected(True)                # 畫完直接是選取狀態，可以馬上調整
                 self.commit()
+                self.shape_finished.emit(item.kind)
             return
         super().mouseReleaseEvent(e)
         self.commit()                             # 移動或調整大小後記錄（沒變就不記）
@@ -2591,6 +2593,7 @@ class ShotEditor(QMainWindow):
         page.changed.connect(lambda p=page: self._update_tab_title(p))
         page.scene.selectionChanged.connect(self._sync_controls)
         page.scene.image_inserted.connect(lambda: self.set_tool("select"))   # 疊上圖片後方便直接整張拖
+        page.scene.shape_finished.connect(self._on_shape_finished)
         page.scene.base_changed.connect(lambda p=page: self._on_base_changed(p))
         first = self.tabs.count() == 0
         idx = self.tabs.addTab(page, page.title())
@@ -2671,6 +2674,15 @@ class ShotEditor(QMainWindow):
         "step": "編號：在圖上點一下放一個編號，會自動遞增；雙擊編號可修改數字，「粗細」調整大小",
         "crop": "裁切：拖曳框出要保留的範圍，按 Enter 或雙擊範圍內套用，Esc 取消（可用復原還原）",
     }
+
+    # 畫完一個就切回「選取」的工具（像 PowerPoint）：框、箭頭通常一次只畫一個，接著要移動或調整它。
+    # 畫筆（一筆接一筆寫字）、編號（連續點 ①②③）、文字維持原工具。
+    AUTO_SELECT_TOOLS = ("rect", "ellipse", "arrow", "highlight", "mosaic")
+
+    def _on_shape_finished(self, kind: str) -> None:
+        if self.tool in self.AUTO_SELECT_TOOLS and kind == self.tool:
+            self.set_tool("select")
+            self.statusBar().showMessage("已切換到「選取」：拖曳移動、拉控制點調整大小；要再畫請點工具列的工具", 5000)
 
     def set_tool(self, key: str) -> None:
         self.tool = key
