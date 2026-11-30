@@ -1393,7 +1393,9 @@ class AnnotItem(QGraphicsItem):
 
     def shape(self) -> QPainterPath:
         sc = self.scene()
-        whole = sc is not None and getattr(sc, "tool", "") == "select"
+        # 選取工具，或這個物件正被選取（例如剛畫好）→ 整個範圍都抓得到，在框內拖曳就是移動它（Snipaste 的做法）；
+        # 沒被選取時，繪圖工具只抓邊緣，框內留給疊畫新的框
+        whole = self.isSelected() or (sc is not None and getattr(sc, "tool", "") == "select")
         path = self.hit_path() if whole else self.grab_path()
         if self.isSelected():
             for r in self._handle_rects():
