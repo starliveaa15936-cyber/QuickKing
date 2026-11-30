@@ -28,7 +28,7 @@ QuickPaste — 快捷片語貼上工具（Windows 版 v1.5）
       winrt-Windows.Foundation winrt-Windows.Foundation.Collections
 錄影用的 FFmpeg 由 imageio-ffmpeg 提供；也可改放 ffmpeg.exe 在 quickpaste.py 同一個資料夾
 執行：pythonw quickpaste.py（或 python quickpaste.py）
-設定：同資料夾下的 snippets.json（第一次執行會自動產生範例）
+設定：同資料夾下的 snippets.json（第一次執行會自動產生空白設定，片語在設定視窗新增）
 """
 
 import copy
@@ -138,27 +138,7 @@ DELAY_CHOICES = (3, 5, 10)
 DEFAULT_CONFIG = {
     "version": 1,
     "settings": {"screenshot_hotkey": DEFAULT_SCREENSHOT_HOTKEY, "record_hotkey": DEFAULT_RECORD_HOTKEY},
-    "groups": [
-        {
-            "name": "常用回覆",
-            "hotkey": "ctrl+1",
-            "items": [
-                {"title": "問候", "text": "您好，這裡是客服中心，請問有什麼可以協助您的嗎？"},
-                {"title": "請稍候", "text": "好的，已為您確認中，請稍候片刻。"},
-                {"title": "結束語", "text": "感謝您的耐心等候，如有其他問題歡迎隨時聯繫我們。"},
-            ],
-        },
-        {
-            "name": "維護通知",
-            "hotkey": "ctrl+2",
-            "items": [
-                {
-                    "title": "系統維護",
-                    "text": "親愛的用戶您好：\n系統將於今日進行例行維護，維護期間暫停服務，造成不便敬請見諒。",
-                }
-            ],
-        },
-    ],
+    "groups": [],      # 不內建任何片語，第一次執行時由使用者在設定視窗自己新增
 }
 
 
