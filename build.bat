@@ -27,12 +27,12 @@ REM ---- 1. Dedicated build environment (created only once) ----
 REM      Only the packages QuickKing needs are installed here, so packages from
 REM      your other projects (torch, scipy, numba...) can never end up in the build.
 if not exist "%PY%" (
-    echo [1/5] Creating build environment ^(first time only^)...
+    echo [1/6] Creating build environment ^(first time only^)...
     python -m venv "%ENV%"
     if errorlevel 1 goto :fail
 )
 if not exist "%MARKER%" (
-    echo [1/5] Installing packages ^(first time only, takes a few minutes^)...
+    echo [1/6] Installing packages ^(first time only, takes a few minutes^)...
     "%PY%" -m pip install --upgrade pip -q
     "%PY%" -m pip install -q pyinstaller PyQt6 soundcard numpy imageio-ffmpeg rapidocr onnxruntime ^
       winrt-runtime winrt-Windows.Media.Ocr winrt-Windows.Globalization winrt-Windows.Graphics.Imaging ^
@@ -40,7 +40,7 @@ if not exist "%MARKER%" (
     if errorlevel 1 goto :fail
     echo ok> "%MARKER%"
 ) else (
-    echo [1/5] Packages already installed ^(run "build.bat update" to update them^)
+    echo [1/6] Packages already installed ^(run "build.bat update" to update them^)
 )
 echo       Using: %PY%
 "%PY%" -c "import rapidocr, onnxruntime" 2>nul
@@ -69,7 +69,7 @@ REM ---- 2. Build ----
 REM      rapidocr: only its data (models) and the onnxruntime engine are needed.
 REM      Its other engines (torch / paddle / openvino / mnn) and unrelated heavy
 REM      packages are excluded explicitly.
-echo [2/5] Building...
+echo [2/6] Building...
 "%PY%" -m PyInstaller --noconfirm %CLEAN% --windowed --log-level WARN ^
   --name QuickKing ^
   --icon quickking.ico ^
@@ -117,7 +117,7 @@ echo [2/5] Building...
 if errorlevel 1 goto :fail
 
 REM ---- 3. Remove files QuickKing never uses ----
-echo [3/5] Removing unused files...
+echo [3/6] Removing unused files...
 set INT=dist\QuickKing\_internal
 REM  OpenCV's own video FFmpeg (OCR only needs image functions)
 del /q "%INT%\cv2\opencv_videoio_ffmpeg*.dll" 2>nul
@@ -127,7 +127,7 @@ REM  Qt translation files (the interface text is our own)
 if exist "%INT%\PyQt6\Qt6\translations" rmdir /s /q "%INT%\PyQt6\Qt6\translations"
 
 REM ---- 4. ffmpeg.exe ----
-echo [4/5] Copying ffmpeg.exe...
+echo [4/6] Copying ffmpeg.exe...
 REM  Let Python copy it directly (avoids cmd quote handling problems in "for /f")
 "%PY%" -c "import imageio_ffmpeg, shutil; shutil.copyfile(imageio_ffmpeg.get_ffmpeg_exe(), r'dist\QuickKing\ffmpeg.exe')"
 if not exist "dist\QuickKing\ffmpeg.exe" (
@@ -135,8 +135,15 @@ if not exist "dist\QuickKing\ffmpeg.exe" (
     goto :fail
 )
 
-REM ---- 5. Settings ----
-echo [5/5] Copying existing settings (if any)...
+REM ---- 5. Licenses ----
+REM      QuickKing is GPL-3.0. Ship our LICENSE, the third-party notices and the license
+REM      text of every bundled component (incl. FFmpeg source info) in dist\QuickKing\licenses.
+echo [5/6] Collecting licenses...
+"%PY%" collect_licenses.py build\QuickKing dist\QuickKing dist\QuickKing\ffmpeg.exe
+if errorlevel 1 goto :fail
+
+REM ---- 6. Settings ----
+echo [6/6] Copying existing settings (if any)...
 if exist "%KEEP%\snippets.json" (
     copy /y "%KEEP%\*" "dist\QuickKing\" >nul
     echo       Kept the settings that were already in dist\QuickKing

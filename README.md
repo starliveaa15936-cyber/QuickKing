@@ -24,6 +24,7 @@ Windows 上的快捷片語貼上工具，另外內建截圖、標註、釘選、
 10. [設定檔與記錄檔位置](#設定檔與記錄檔位置)
 11. [常見問題](#常見問題)
 12. [開發與打包](#開發與打包)
+13. [授權](#授權)
 
 ---
 
@@ -305,6 +306,9 @@ QuickKing 會每 10 秒自動重試，搶回來時會通知「快捷鍵已恢復
 | `build.bat` | 打包腳本，產生 `dist\QuickKing\QuickKing.exe` |
 | `QuickKing.spec` | PyInstaller 設定（由 `build.bat` 產生） |
 | `quickking.ico` | 程式圖示 |
+| `collect_licenses.py` | 打包時收集所有元件的授權條款到 `dist\QuickKing\licenses\`（由 `build.bat` 呼叫） |
+| `LICENSE` | GPL-3.0 授權全文 |
+| `THIRD-PARTY-NOTICES.md` | 第三方元件與授權一覽 |
 
 ### 打包成 exe
 
@@ -317,8 +321,12 @@ QuickKing 會每 10 秒自動重試，搶回來時會通知「快捷鍵已恢復
 | `build.bat update` | 重新安裝／更新套件後再打包 |
 
 第一次執行會在 `.buildenv` 建立專用的 Python 環境並安裝套件，需要幾分鐘。
-完成後把整個 `dist\QuickKing` 資料夾壓縮給別人即可；
-如果專案資料夾有 `snippets.json`，會一起複製進去。
+完成後把整個 `dist\QuickKing` 資料夾壓縮給別人即可（裡面的 `LICENSE`、`THIRD-PARTY-NOTICES.md`、
+`licenses\` 是授權規定要附上的，請一起保留）。
+
+- 第一次打包時，如果專案資料夾有 `snippets.json`，會一起複製進去。
+- 重新打包時會保留 `dist\QuickKing` 裡正在使用的設定；QuickKing 執行中時會提醒先結束。
+- **給別人之前，記得先刪掉 `dist\QuickKing` 裡的 `snippets.json` 與 `snippets.json.bak`**（那是你自己的片語）。
 
 ### 版本控制
 
@@ -328,3 +336,17 @@ QuickKing 會每 10 秒自動重試，搶回來時會通知「快捷鍵已恢復
 git log --oneline     # 看修改紀錄
 git diff              # 看還沒提交的修改
 ```
+
+---
+
+## 授權
+
+QuickKing 以 **GNU General Public License v3.0（GPL-3.0）** 開放原始碼，全文見 [LICENSE](LICENSE)。
+
+- 可以自由使用、修改、分享（包含商業用途）。
+- 把 QuickKing 或修改後的版本**給別人**時，必須同樣以 GPL-3.0 授權，並提供原始碼。
+- 本程式**不提供任何保證**。
+
+QuickKing 使用的介面框架 PyQt6 以 GPL-3.0 授權，所以 QuickKing 也採用 GPL-3.0。
+打包時一起附上的第三方元件（FFmpeg、Qt、RapidOCR、NumPy 等）各自保有原作者的著作權與授權，
+清單見 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)，完整條款在打包資料夾的 `licenses\`。
