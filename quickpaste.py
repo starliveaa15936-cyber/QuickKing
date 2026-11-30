@@ -51,7 +51,8 @@ from dataclasses import dataclass, field
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from PyQt6.QtCore import (QUrl, QByteArray, QDateTime, QEvent, QMimeData, QObject, QPoint, QPointF, QRect, QRectF, QSize, QSizeF,
+from PyQt6 import sip
+from PyQt6.QtCore import (QUrl, QByteArray, QDateTime, QEvent, QMimeData, QObject, QPoint, QPointF, QRect, QRectF, QSize,
                           QStandardPaths, Qt, QTimer, pyqtSignal)
 from PyQt6.QtGui import (QAction, QActionGroup, QColor, QCursor, QFont, QGuiApplication, QIcon, QImage,
                          QKeySequence, QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap, QPolygonF,
@@ -105,7 +106,25 @@ def setup_logging() -> None:
 
     sys.excepthook = excepthook
     threading.excepthook = thread_excepthook
-CONFIG_PATH = APP_DIR / "snippets.json"
+
+
+def _config_path() -> Path:
+    """設定檔放在程式資料夾；裝在 Program Files 之類沒有寫入權限的地方時，改放 %LOCALAPPDATA%\\QuickPaste，
+    並把程式資料夾裡原本的 snippets.json 複製過去當起點（否則改了設定也存不起來）"""
+    local = APP_DIR / "snippets.json"
+    folder = _writable_dir()
+    if folder == APP_DIR:
+        return local
+    target = folder / "snippets.json"
+    if not target.exists() and local.exists():
+        try:
+            shutil.copyfile(local, target)
+        except OSError:
+            pass
+    return target
+
+
+CONFIG_PATH = _config_path()
 
 DEFAULT_SCREENSHOT_HOTKEY = "ctrl+shift+x"
 DEFAULT_RECORD_HOTKEY = "ctrl+shift+r"
@@ -172,6 +191,11 @@ KEY_TABLE = _build_key_table()
 VK_TO_NAME = {vk: name for name, vk in KEY_TABLE.items()}
 
 
+def is_function_key(name: str) -> bool:
+    """F1~F24 才可以不搭修飾鍵（注意字母 F 本身不算，否則單按 F 就會被全域攔截）"""
+    return re.fullmatch(r"f([1-9]|1[0-9]|2[0-4])", name) is not None
+
+
 @dataclass(frozen=True)
 class Hotkey:
     mods: frozenset
@@ -193,7 +217,7 @@ def parse_hotkey(text: str) -> Hotkey:
 
     if key not in KEY_TABLE:
         raise ValueError(f"快捷鍵「{text}」中有不支援的按鍵「{key}」")
-    if not mods and not key.startswith("f"):
+    if not mods and not is_function_key(key):
         raise ValueError(f"快捷鍵「{text}」至少要搭配一個修飾鍵（F1~F24 除外）")
 
     return Hotkey(frozenset(mods), KEY_TABLE[key], text)
@@ -412,6 +436,7 @@ MOD_FLAGS = {"alt": 0x0001, "ctrl": 0x0002, "shift": 0x0004, "win": 0x0008}
 MOD_NOREPEAT = 0x4000                       # 按住不放不會連續觸發
 VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN, VK_V = 0x10, 0x11, 0x12, 0x5B, 0x5C, 0x56
 HELD_MODIFIER_VKS = (0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, VK_LWIN, VK_RWIN)   # 左右 Shift/Ctrl/Alt、Win
+CLIPBOARD_RESTORE_MS = 1000                 # 貼上後多久還原原本的剪貼簿
 VK_DUMMY = 0xE8                             # 未定義的按鍵：放開 Alt/Win 前先按一下，避免叫出選單列或開始功能表
 INPUT_KEYBOARD, KEYEVENTF_KEYUP = 1, 0x0002
 
@@ -489,6 +514,7 @@ class Win32:
         u = self.user32
         u.GetForegroundWindow.restype = wintypes.HWND
         u.SetForegroundWindow.argtypes = [wintypes.HWND]
+        u.SetForegroundWindow.restype = wintypes.BOOL
         u.BringWindowToTop.argtypes = [wintypes.HWND]
         u.IsWindow.argtypes = [wintypes.HWND]
         u.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
@@ -634,7 +660,14 @@ class Win32:
         attached = bool(fg_tid) and fg_tid != cur_tid and bool(u.AttachThreadInput(fg_tid, cur_tid, True))
         try:
             u.BringWindowToTop(hwnd)
-            u.SetForegroundWindow(hwnd)
+            if not u.SetForegroundWindow(hwnd):
+                # 被 Windows 的「防止搶焦點」擋下（視窗只會在工作列閃爍）：
+                # 先送一個沒有作用的按鍵，讓本程式成為「最後收到輸入」的程式，再試一次
+                try:
+                    self.send_keys([(VK_DUMMY, False), (VK_DUMMY, True)])
+                except OSError:
+                    pass
+                u.SetForegroundWindow(hwnd)
         finally:
             if attached:
                 u.AttachThreadInput(fg_tid, cur_tid, False)
@@ -645,6 +678,9 @@ class HotkeyManager(QWidget):
     由系統比對按鍵並把 WM_HOTKEY 送到這個隱形視窗，不受 Python 忙碌影響，也不會被系統移除。"""
 
     triggered = pyqtSignal(object, object)   # (Group 或動作名稱, 按下時的前景視窗 hwnd)
+    recovered = pyqtSignal(list)             # 之前被佔用、重試後註冊成功的快捷鍵說明
+
+    RETRY_MS = 10_000                        # 被佔用的快捷鍵每 10 秒重試一次
 
     def __init__(self, win: Win32):
         super().__init__(None, Qt.WindowType.Tool)
@@ -654,7 +690,12 @@ class HotkeyManager(QWidget):
         self._bindings: dict[tuple, object] = {}
         self._labels: dict[tuple, str] = {}
         self._ids: dict[int, object] = {}
+        self._pending: dict[int, tuple] = {}  # 註冊失敗、等待重試的快捷鍵：id → ((mods, vk), target)
         self._hwnd = int(self.winId())        # 建立原生視窗（不顯示）
+        # 開機時很多程式同時啟動，快捷鍵可能被別的程式先搶走或暫時佔用 → 定時重試，搶回來就能用
+        self._retry_timer = QTimer(self)
+        self._retry_timer.setInterval(self.RETRY_MS)
+        self._retry_timer.timeout.connect(self._retry_pending)
 
     def set_bindings(self, bindings: dict[tuple, object], labels: dict[tuple, str]) -> list[str]:
         """bindings：(mods, vk) → Group 或動作名稱。回傳註冊失敗（被其他程式佔用）的說明清單"""
@@ -670,14 +711,34 @@ class HotkeyManager(QWidget):
                 self._ids[hotkey_id] = target
             else:
                 failed.append(self._labels.get((mods, vk), "?"))
+                self._pending[hotkey_id] = ((mods, vk), target)
         if failed:
-            log.warning("快捷鍵註冊失敗（可能被其他程式佔用）：" + "、".join(failed))
+            log.warning("快捷鍵註冊失敗（可能被其他程式佔用），之後會自動重試：" + "、".join(failed))
+            self._retry_timer.start()
         return failed
+
+    def _retry_pending(self) -> None:
+        if self._recording or not self._pending:
+            self._retry_timer.stop()
+            return
+        ok = []
+        for hotkey_id, ((mods, vk), target) in list(self._pending.items()):
+            if self.win.register_hotkey(self._hwnd, hotkey_id, mods, vk):
+                self._ids[hotkey_id] = target
+                del self._pending[hotkey_id]
+                ok.append(self._labels.get((mods, vk), "?"))
+        if ok:
+            log.info("快捷鍵重試後註冊成功：" + "、".join(ok))
+            self.recovered.emit(ok)
+        if not self._pending:
+            self._retry_timer.stop()
 
     def _unregister_all(self) -> None:
         for hotkey_id in list(self._ids):
             self.win.unregister_hotkey(self._hwnd, hotkey_id)
         self._ids.clear()
+        self._pending.clear()
+        self._retry_timer.stop()
 
     @property
     def recording(self) -> bool:
@@ -4341,9 +4402,13 @@ class RecordSaveDialog(QDialog):
         self.accept()
 
     def _discard(self) -> None:
+        self.reject()
+
+    def reject(self) -> None:
+        """「不儲存」、右上角 ✕、Esc 都走這裡：先確認，避免一不小心就把整段錄影刪掉"""
         if QMessageBox.question(self, "放棄錄影", "不儲存的話這段錄影會被刪除，確定嗎？") == QMessageBox.StandardButton.Yes:
             self.choice = "discard"
-            self.accept()
+            super().reject()
 
     def release(self) -> None:
         """關閉播放器並放開檔案（Windows 上檔案被開著時無法搬移或刪除）"""
@@ -4420,7 +4485,7 @@ class HotkeyEdit(QLineEdit):
         if name is None:
             self._hint("不支援這個按鍵，請改用數字、英文字母、F1~F24 或常用符號鍵")
             return
-        if not mods and not name.startswith("f"):
+        if not mods and not is_function_key(name):
             self._hint("需要搭配 Ctrl / Shift / Alt / Win（F1~F24 可單獨使用）")
             return
 
@@ -5007,6 +5072,9 @@ class QuickPasteApp(QObject):
 
         self.hotkeys = HotkeyManager(self.win)
         self.hotkeys.triggered.connect(self.on_trigger)
+        self.hotkeys.recovered.connect(
+            lambda names: self.notify(APP_NAME, "快捷鍵已恢復可用：\n" + "\n".join(names),
+                                      QSystemTrayIcon.MessageIcon.Information, 3000))
 
         self.picker = RegionPicker(self.win)
         self.picker.picked.connect(self._on_picked)
@@ -5077,7 +5145,8 @@ class QuickPasteApp(QObject):
         self._rebuild_tray_menu()
         if failed:
             self.notify(f"{APP_NAME}：部分快捷鍵無法使用",
-                        "以下快捷鍵已被其他程式佔用，請到設定換一個：\n" + "\n".join(failed),
+                        "以下快捷鍵被其他程式佔用，會每 10 秒自動重試；一直不行的話請到設定換一個：\n"
+                        + "\n".join(failed),
                         QSystemTrayIcon.MessageIcon.Warning, 8000)
         elif not quiet:
             self.notify(APP_NAME, f"已載入 {len(cfg.groups)} 組快捷鍵", QSystemTrayIcon.MessageIcon.Information, 2000)
@@ -5163,8 +5232,15 @@ class QuickPasteApp(QObject):
         menu.addAction("重新載入設定", self.reload)
         menu.addAction("開啟記錄檔", self.open_log)
         menu.addAction("結束", self.quit)
+        # 這個函式常在「舊選單的項目被點下」的訊號處理中被呼叫（重新載入、暫停錄影…），
+        # 直接丟掉舊選單會在它自己的訊號還沒跑完時就被刪除 → 可能閃退。改成交給 Qt 稍後刪除。
+        old = getattr(self, "_tray_menu", None)
         self._tray_menu = menu  # 保留參考，避免被回收
         self.tray.setContextMenu(menu)
+        self._retired_menus = [m for m in getattr(self, "_retired_menus", []) if not sip.isdeleted(m)]
+        if old is not None:
+            self._retired_menus.append(old)
+            old.deleteLater()
 
     def open_log(self) -> None:
         if LOG_PATH is not None and LOG_PATH.exists():
@@ -5293,7 +5369,7 @@ class QuickPasteApp(QObject):
 
     # ---- 文字辨識 ----
     def start_ocr_pick(self) -> None:
-        self._start_pick("ocr", "拖曳選取要辨識文字的範圍　點一下選取整個視窗　Esc / 右鍵取消", allow_full=False)
+        self._start_pick("ocr", "拖曳選取要辨識文字的範圍　點一下選取整個視窗　Enter 整個螢幕　Esc / 右鍵取消", allow_full=True)
 
     # ---- 捲動截圖 ----
     def start_scroll_capture(self) -> None:
@@ -5324,7 +5400,7 @@ class QuickPasteApp(QObject):
 
     # ---- 截圖 ----
     def start_screenshot(self) -> None:
-        self._start_pick("screenshot", "拖曳選取截圖範圍　點一下選取整個視窗　Esc / 右鍵取消", allow_full=False)
+        self._start_pick("screenshot", "拖曳選取截圖範圍　點一下選取整個視窗　Enter 整個螢幕　Esc / 右鍵取消", allow_full=True)
 
     def start_delayed_screenshot(self, seconds: int | None = None) -> None:
         if self.hotkeys.busy or self._countdown is not None:
@@ -5340,8 +5416,6 @@ class QuickPasteApp(QObject):
         self.start_screenshot()
 
     def _open_shot_editor(self, image: QImage, dpr: float) -> None:
-        QGuiApplication.clipboard().setImage(image)   # 原圖先放進剪貼簿，不編輯也能直接貼
-
         if self.shot_window is None:                  # 所有截圖共用一個編輯視窗，每張一個分頁
             self.shot_window = ShotEditor()
             self.shot_window.destroyed.connect(self._on_shot_window_closed)
@@ -5350,9 +5424,20 @@ class QuickPasteApp(QObject):
         if editor.isMinimized():
             editor.showNormal()
         editor.show()
-        self.win.activate(int(editor.winId()))
-        editor.raise_()
-        editor.activateWindow()
+        self._bring_to_front(editor)
+        # 原圖放進剪貼簿（不編輯也能直接貼）。等編輯視窗先畫出來再放：開著 Win+V 剪貼簿歷程時，
+        # Windows 會立刻要圖片資料，轉換大圖會卡住畫面，編輯視窗就會晚好一陣子才出現
+        QTimer.singleShot(250, lambda img=image: QGuiApplication.clipboard().setImage(img))
+
+    def _bring_to_front(self, w: QWidget, tries: int = 0) -> None:
+        """選取畫面剛關掉時，Windows 可能把焦點交回原本的視窗，或擋下搶焦點（只在工作列閃）→ 確認並重試幾次"""
+        if sip.isdeleted(w) or not w.isVisible() or (tries > 0 and w.isActiveWindow()):
+            return
+        self.win.activate(int(w.winId()))
+        w.raise_()
+        w.activateWindow()
+        if tries < 3:
+            QTimer.singleShot(120, lambda: self._bring_to_front(w, tries + 1))
 
     def _on_shot_window_closed(self) -> None:
         self.shot_window = None
@@ -5596,7 +5681,8 @@ class QuickPasteApp(QObject):
             self.win.send_ctrl_v()
         except OSError as e:
             log.warning(f"送出 Ctrl+V 失敗：{e}")
-        QTimer.singleShot(400, lambda: self._restore_clipboard(text, backup))
+        # 等久一點再還原：遠端桌面、忙碌中的瀏覽器可能過一陣子才讀剪貼簿，太早還原會貼成舊內容
+        QTimer.singleShot(CLIPBOARD_RESTORE_MS, lambda: self._restore_clipboard(text, backup))
 
     def _backup_clipboard(self) -> QMimeData | None:
         md = QGuiApplication.clipboard().mimeData()
@@ -5614,7 +5700,9 @@ class QuickPasteApp(QObject):
 
     def _restore_clipboard(self, pasted_text: str, backup) -> None:
         cb = QGuiApplication.clipboard()
-        if cb.text() != pasted_text:   # 這段期間使用者自己複製了別的東西，就不要覆蓋
+        def norm(s: str) -> str:       # Windows 剪貼簿會把換行統一成 \r\n，比較前先統一
+            return s.replace("\r\n", "\n")
+        if norm(cb.text()) != norm(pasted_text):   # 這段期間使用者自己複製了別的東西，就不要覆蓋
             return
         if backup is None:
             cb.clear()
@@ -5627,6 +5715,8 @@ class QuickPasteApp(QObject):
                                   QSystemTrayIcon.MessageIcon.Warning, 3000)
             return
         if self.editor is not None and not self.editor.close():
+            return
+        if self.shot_window is not None and not self.shot_window.close():   # 有未儲存的標註時會先詢問
             return
         self.hotkeys.stop()
         self.tray.hide()
