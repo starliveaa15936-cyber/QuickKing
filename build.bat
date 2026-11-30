@@ -49,6 +49,22 @@ if errorlevel 1 (
     goto :fail
 )
 
+REM ---- Keep the settings of an existing build ----
+REM      PyInstaller deletes the whole dist\QuickKing folder. If QuickKing is already
+REM      being used from there, its snippets.json is the real, up-to-date one: save it
+REM      now and put it back in step 5 (instead of the older project-folder copy).
+tasklist /fi "imagename eq QuickKing.exe" 2>nul | find /i "QuickKing.exe" >nul
+if not errorlevel 1 (
+    echo  QuickKing is running. Quit it first: right-click the blue Q tray icon - Exit.
+    goto :fail
+)
+set KEEP=build\keep-settings
+if exist "%KEEP%" rmdir /s /q "%KEEP%"
+mkdir "%KEEP%" 2>nul
+for %%F in (snippets.json snippets.json.bak quickking.log) do (
+    if exist "dist\QuickKing\%%F" copy /y "dist\QuickKing\%%F" "%KEEP%\%%F" >nul
+)
+
 REM ---- 2. Build ----
 REM      rapidocr: only its data (models) and the onnxruntime engine are needed.
 REM      Its other engines (torch / paddle / openvino / mnn) and unrelated heavy
@@ -121,7 +137,12 @@ if not exist "dist\QuickKing\ffmpeg.exe" (
 
 REM ---- 5. Settings ----
 echo [5/5] Copying existing settings (if any)...
-if exist snippets.json copy /y snippets.json "dist\QuickKing\snippets.json" >nul
+if exist "%KEEP%\snippets.json" (
+    copy /y "%KEEP%\*" "dist\QuickKing\" >nul
+    echo       Kept the settings that were already in dist\QuickKing
+) else (
+    if exist snippets.json copy /y snippets.json "dist\QuickKing\snippets.json" >nul
+)
 
 echo.
 echo ============================================================

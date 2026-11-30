@@ -4596,16 +4596,16 @@ def snippet_preview(text: str, limit: int = 80) -> str:
 
 
 class SnippetDelegate(QStyledItemDelegate):
-    """片語選單的一列：編號、標題、所屬群組、內容預覽"""
+    """片語選單的一列（單行、精簡）：編號、標題、灰色的內容預覽，其他群組的結果在右邊標群組名稱"""
 
-    ROW_H = 46
+    ROW_H = 28
 
     def sizeHint(self, option, index):
         return QSize(option.rect.width(), self.ROW_H)
 
     def paint(self, p: QPainter, option, index) -> None:
         d = index.data(Qt.ItemDataRole.UserRole) or {}
-        r = option.rect.adjusted(4, 2, -4, -2)
+        r = option.rect.adjusted(2, 1, -2, -1)
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
@@ -4616,50 +4616,47 @@ class SnippetDelegate(QStyledItemDelegate):
         else:
             p.setBrush(Qt.BrushStyle.NoBrush)
         p.setPen(Qt.PenStyle.NoPen)
-        p.drawRoundedRect(QRectF(r), 6, 6)
+        p.drawRoundedRect(QRectF(r), 4, 4)
 
-        x = r.left() + 10
+        x = r.left() + 6
         if d.get("num"):
-            badge = QRectF(x, r.top() + (r.height() - 22) / 2, 22, 22)
-            p.setBrush(QColor(255, 255, 255, 60 if selected else 28))
-            p.drawRoundedRect(badge, 5, 5)
-            f = QFont(option.font)
-            f.setPixelSize(12)
-            f.setBold(True)
-            p.setFont(f)
-            p.setPen(QColor("white"))
-            p.drawText(badge, Qt.AlignmentFlag.AlignCenter, d["num"])
-            x += 32                       # 搜尋結果沒有編號，標題直接靠左
+            nf = QFont(option.font)
+            nf.setPixelSize(11)
+            p.setFont(nf)
+            p.setPen(QColor("#bfdbfe" if selected else "#737373"))
+            p.drawText(QRectF(x, r.top(), 12, r.height()), Qt.AlignmentFlag.AlignCenter, d["num"])
+            x += 18
 
-        right = r.right() - 10
+        right = r.right() - 6
         tag = d.get("group", "")
-        tf = QFont(option.font)
-        tf.setPixelSize(11)
         if tag:
+            tf = QFont(option.font)
+            tf.setPixelSize(11)
             p.setFont(tf)
-            tw = QFontMetrics(tf).horizontalAdvance(tag) + 12
-            tag_rect = QRectF(right - tw, r.top() + 6, tw, 17)
-            p.setBrush(QColor(255, 255, 255, 50 if selected else 22))
-            p.setPen(Qt.PenStyle.NoPen)
-            p.drawRoundedRect(tag_rect, 8, 8)
-            p.setPen(QColor("#e5e7eb" if selected else "#a3a3a3"))
-            p.drawText(tag_rect, Qt.AlignmentFlag.AlignCenter, tag)
-            right = tag_rect.left() - 8
+            fm = QFontMetrics(tf)
+            tag = fm.elidedText(tag, Qt.TextElideMode.ElideRight, 80)
+            tw = fm.horizontalAdvance(tag)
+            p.setPen(QColor("#dbeafe" if selected else "#8b8b8b"))
+            p.drawText(QRectF(right - tw, r.top(), tw, r.height()), Qt.AlignmentFlag.AlignVCenter, tag)
+            right -= tw + 8
 
         title_f = QFont(option.font)
-        title_f.setPixelSize(14)
-        title_f.setBold(True)
+        title_f.setPixelSize(13)
         p.setFont(title_f)
+        tfm = QFontMetrics(title_f)
+        title = tfm.elidedText(d.get("title", ""), Qt.TextElideMode.ElideRight, int(right - x))
         p.setPen(QColor("white"))
-        title = QFontMetrics(title_f).elidedText(d.get("title", ""), Qt.TextElideMode.ElideRight, int(right - x))
-        p.drawText(QRectF(x, r.top() + 3, right - x, 20), Qt.AlignmentFlag.AlignVCenter, title)
+        p.drawText(QRectF(x, r.top(), right - x, r.height()), Qt.AlignmentFlag.AlignVCenter, title)
+        x += tfm.horizontalAdvance(title) + 8
 
-        pf = QFont(option.font)
-        pf.setPixelSize(12)
-        p.setFont(pf)
-        p.setPen(QColor("#dbeafe" if selected else "#9ca3af"))
-        preview = QFontMetrics(pf).elidedText(d.get("preview", ""), Qt.TextElideMode.ElideRight, int(r.right() - 10 - x))
-        p.drawText(QRectF(x, r.top() + 22, r.right() - 10 - x, 18), Qt.AlignmentFlag.AlignVCenter, preview)
+        preview = d.get("preview", "")
+        if preview and right - x > 30:                  # 標題後面剩下的空間放內容預覽
+            pf = QFont(option.font)
+            pf.setPixelSize(12)
+            p.setFont(pf)
+            p.setPen(QColor("#c7d7fe" if selected else "#7c7c7c"))
+            preview = QFontMetrics(pf).elidedText(preview, Qt.TextElideMode.ElideRight, int(right - x))
+            p.drawText(QRectF(x, r.top(), right - x, r.height()), Qt.AlignmentFlag.AlignVCenter, preview)
         p.restore()
 
 
@@ -4668,7 +4665,7 @@ class SnippetPicker(QDialog):
     ↑↓ 選擇、Enter 貼上、Esc 取消；還沒輸入文字時可直接按 1~9、0 選前 10 條。
     group=None 時一開始就列出所有群組的片語（「搜尋全部片語」快捷鍵）。"""
 
-    MAX_ROWS = 9
+    MAX_ROWS = 10
 
     def __init__(self, groups: list[Group], group: Group | None, win: Win32):
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
@@ -4676,12 +4673,11 @@ class SnippetPicker(QDialog):
         self.setObjectName("picker")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.setStyleSheet("""
-            #picker { background: #1f1f1f; border: 1px solid #3f3f46; border-radius: 10px; }
-            QLabel#head { color: white; font-size: 13px; font-weight: bold; }
-            QLabel#scope { color: #9ca3af; font-size: 11px; }
-            QLabel#foot, QLabel#empty { color: #8b8b8b; font-size: 11px; }
-            QLineEdit { background: #2a2a2a; color: white; border: 1px solid #3f3f46; border-radius: 6px;
-                        padding: 7px 9px; font-size: 14px; selection-background-color: #2563eb; }
+            #picker { background: #1f1f1f; border: 1px solid #3f3f46; border-radius: 8px; }
+            QLabel#scope { color: #8b8b8b; font-size: 11px; }
+            QLabel#empty { color: #8b8b8b; font-size: 12px; }
+            QLineEdit { background: #2a2a2a; color: white; border: 1px solid #3f3f46; border-radius: 5px;
+                        padding: 3px 6px; font-size: 13px; selection-background-color: #2563eb; }
             QLineEdit:focus { border-color: #2563eb; }
             QListWidget { background: transparent; border: none; outline: none; }
         """)
@@ -4692,23 +4688,20 @@ class SnippetPicker(QDialog):
         self._was_active = False
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(10, 10, 10, 8)
-        lay.setSpacing(8)
-        head_row = QHBoxLayout()
-        head = QLabel(group.name if group else "搜尋全部片語")
-        head.setObjectName("head")
-        head_row.addWidget(head)
-        head_row.addStretch(1)
-        self.scope = QLabel()
-        self.scope.setObjectName("scope")
-        head_row.addWidget(self.scope)
-        lay.addLayout(head_row)
-
+        lay.setContentsMargins(5, 5, 5, 5)
+        lay.setSpacing(4)
+        top = QHBoxLayout()
+        top.setSpacing(6)
         self.search = QLineEdit()
-        self.search.setPlaceholderText("輸入關鍵字搜尋所有片語…")
+        self.search.setPlaceholderText(f"{group.name}　打字搜尋…" if group else "搜尋全部片語…")
+        self.search.setToolTip("打字搜尋所有群組｜↑↓ 選擇｜Enter 貼上｜還沒打字時 1~0 直接選｜Esc 取消")
         self.search.textChanged.connect(self._populate)
         self.search.installEventFilter(self)
-        lay.addWidget(self.search)
+        top.addWidget(self.search, 1)
+        self.scope = QLabel()
+        self.scope.setObjectName("scope")
+        top.addWidget(self.scope)
+        lay.addLayout(top)
 
         self.list = QListWidget()
         self.list.setItemDelegate(SnippetDelegate(self.list))
@@ -4721,17 +4714,21 @@ class SnippetPicker(QDialog):
         self.empty = QLabel("找不到符合的片語")
         self.empty.setObjectName("empty")
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.empty.setMinimumHeight(40)
+        self.empty.setMinimumHeight(28)
         lay.addWidget(self.empty)
 
-        foot = QLabel("↑↓ 選擇　Enter 貼上　1~0 快速選擇　Esc 取消")
-        foot.setObjectName("foot")
-        lay.addWidget(foot)
-
-        self.setFixedWidth(480)
+        self.setFixedWidth(340)
         self._populate()
 
     # ---- 內容 ----
+    @staticmethod
+    def _preview(sn: Snippet) -> str:
+        text = " ".join(sn.text.split())
+        head = sn.title.rstrip("…")
+        if head and text.startswith(head):              # 標題就是內容開頭 → 只預覽後面的部分
+            text = text[len(head):].lstrip(" ，,。.：:")
+        return snippet_preview(text, 60)
+
     def _rows(self, terms: list[str]) -> list[tuple]:
         """(群組, 片語) 清單：目前群組的排前面，其他群組接在後面"""
         ordered = ([self.group] if self.group else []) + [g for g in self.groups if g is not self.group]
@@ -4748,7 +4745,7 @@ class SnippetPicker(QDialog):
             item = QListWidgetItem()
             item.setData(Qt.ItemDataRole.UserRole, {
                 "num": str((i + 1) % 10) if i < 10 and not terms else "",
-                "title": sn.title, "preview": snippet_preview(sn.text),
+                "title": sn.title, "preview": self._preview(sn),
                 "group": g.name if (self.group is None or g is not self.group) else "",
                 "snippet": sn})
             item.setToolTip(sn.text[:500])
@@ -4757,13 +4754,9 @@ class SnippetPicker(QDialog):
             self.list.setCurrentRow(0)
         self.empty.setVisible(not rows)
         self.list.setVisible(bool(rows))
-        if terms:
-            self.scope.setText(f"所有群組｜{len(rows)} 條")
-        else:
-            self.scope.setText(f"{format_hotkey(self.group.hotkey.label)}｜{len(rows)} 條" if self.group
-                               else f"{len(rows)} 條")
+        self.scope.setText(f"{len(rows)} 條" if terms else "")
         visible = max(1, min(len(rows), self.MAX_ROWS))
-        self.list.setFixedHeight(visible * SnippetDelegate.ROW_H + 4)
+        self.list.setFixedHeight(visible * SnippetDelegate.ROW_H + 2)
         self.adjustSize()
         self._keep_on_screen()
 
